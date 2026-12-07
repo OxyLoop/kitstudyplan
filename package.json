@@ -9,6 +9,7 @@
     "preview": "vite preview",
     "test": "vitest run",
     "extract": "python extraction/extract_handbook.py",
+    "derive:offerings": "python extraction/offerings.py",
     "sync:campus": "python scripts/sync-campus.py"
   },
   "dependencies": {

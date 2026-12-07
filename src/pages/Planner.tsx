@@ -1,52 +1,59 @@
-import { AlertTriangle, CalendarRange, Clock, Download, FilePlus2, Plus, Trash2, Upload, X } from 'lucide-react'
+import { AlertTriangle, CalendarRange, Clock, Download, FilePlus2, GraduationCap, Plus, Trash2, Upload, X } from 'lucide-react'
 import { useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { AddExternalForm, ExternalCard } from '../components/ExternalCourses'
 import { TimesEditor, newSlot } from '../components/TimesEditor'
-import { Badge, Button, Card, EmptyState, PageHeader, StatusBadge, WinterBadge, cx } from '../components/ui'
+import { AvailabilityBadge, Badge, Button, Card, EmptyState, PageHeader, StatusBadge, cx } from '../components/ui'
 import { useData } from '../lib/data'
-import { SUBJECT_LABEL, SUBJECT_ORDER, fmtEcts, winterStatus } from '../lib/domain'
+import { SUBJECT_LABEL, SUBJECT_ORDER, fmtEcts } from '../lib/domain'
 import {
   DAYS,
+  ImportError,
   assignmentOptions,
+  combinedPlan,
   ectsSummary,
-  exportPlan,
+  exportAllPlans,
+  exportFilename,
+  exportSemesterPlan,
   findConflicts,
+  parseImport,
+  semesterSummary,
   scheduleItems,
   scheduleStatus,
   slotValid,
   type PlanEntry,
   type Scheduled,
 } from '../lib/planner'
-import { REQUIREMENTS, STATUS_ORDER, runChecks, type Check } from '../lib/rules'
+import { DEGREE_TOTAL, REQUIREMENTS, STATUS_ORDER, runChecks, type Check } from '../lib/rules'
+import { SEMESTERS, semesterById } from '../lib/semesters'
 import type { Module, Subject } from '../lib/types'
 import { useStore } from '../state/store'
 
 export default function Planner() {
   const data = useData()
   const store = useStore()
-  const { plan, externals, settings } = store.state
+  const { plan, externals, targetEcts: target } = store.active
+  const { semester } = store
   const summary = useMemo(() => ectsSummary(plan, data.moduleById, externals), [plan, externals, data])
   const checks = useMemo(() => runChecks(store.state, data).filter((c) => c.scope === 'semester'), [store.state, data])
   const items = scheduleItems(plan, externals)
   const sched = scheduleStatus(items)
   const conflicts = findConflicts(items)
   const conflictSlotIds = new Set(conflicts.flatMap((c) => [c.a.slot.id, c.b.slot.id]))
-  const target = settings.targetEcts
   const [adding, setAdding] = useState(false)
   const ownChecks = (id: string) => checks.filter((c) => c.moduleIds?.length === 1 && c.moduleIds[0] === id && c.status !== 'valid')
 
   return (
     <div className="space-y-5">
       <PageHeader
-        title="Winter Semester Planner"
-        subtitle="Tentative course selection for WS 2026/27. Saved in this browser only. Not an enrollment or exam registration."
+        title={`${semester.longLabel} Planner`}
+        subtitle={`Tentative course selection for ${semester.longLabel}. Each semester has its own plan; switch with the semester selector. Saved in this browser only. Not an enrollment or exam registration.`}
         actions={<ImportExport />}
       />
 
       <div className="grid gap-3 sm:grid-cols-3">
         <Card className="p-4">
-          <div className="text-xs font-medium text-slate-500">Total planned</div>
+          <div className="text-xs font-medium text-slate-500">Planned in {semester.label}</div>
           <div className="mt-1 text-2xl font-semibold text-slate-900">{summary.total} <span className="text-base font-normal text-slate-500">ECTS</span></div>
           <div className="mt-1 text-xs text-slate-500">
             {target ? `Target: ${target} ECTS (${summary.total - target >= 0 ? '+' : ''}${summary.total - target})` : 'The study plan suggests about 30 ECTS per semester (p. 20).'}
@@ -91,11 +98,13 @@ export default function Planner() {
         </Card>
       </div>
 
-      <ScheduleBanner sched={sched} />
+      <DegreePlanCard />
+
+      <ScheduleBanner sched={sched} semesterLabel={semester.label} />
 
       {plan.length === 0 && externals.length === 0 ? (
         <>
-          <EmptyState icon={<CalendarRange />} title="Your WS 2026/27 plan is empty">
+          <EmptyState icon={<CalendarRange />} title={`Your ${semester.label} plan is empty`}>
             Add modules from the <Link to="/" className="text-accent-700 hover:underline">Module Explorer</Link>, or add an external course (e.g. a language course).
             <div className="mt-3">
               <Button size="sm" onClick={() => setAdding(true)}><FilePlus2 size={14} /> Add external course</Button>
@@ -132,17 +141,17 @@ export default function Planner() {
           </div>
           <div className="space-y-5">
             <Warnings checks={checks} />
-            <WeekView items={items} names={new Map(externals.map((x) => [x.id, x.title]))} conflictSlotIds={conflictSlotIds} />
+            <WeekView items={items} names={new Map(externals.map((x) => [x.id, x.title]))} conflictSlotIds={conflictSlotIds} semesterLabel={semester.label} />
           </div>
         </div>
       )}
 
       <div className="grid grid-cols-[minmax(0,1fr)] gap-5 lg:grid-cols-2">
         <Card className="p-4">
-          <label htmlFor="plan-notes" className="text-sm font-semibold text-slate-900">Personal notes</label>
+          <label htmlFor="plan-notes" className="text-sm font-semibold text-slate-900">Personal notes ({semester.label})</label>
           <textarea
             id="plan-notes"
-            value={store.state.planNotes}
+            value={store.active.planNotes}
             onChange={(e) => store.setPlanNotes(e.target.value)}
             rows={4}
             placeholder="e.g. ask the Examination Committee about…"
@@ -155,14 +164,14 @@ export default function Planner() {
   )
 }
 
-function ScheduleBanner({ sched }: { sched: ReturnType<typeof scheduleStatus> }) {
+function ScheduleBanner({ sched, semesterLabel }: { sched: ReturnType<typeof scheduleStatus>; semesterLabel: string }) {
   if (sched.kind === 'empty') return null
   if (sched.kind === 'conflicts')
     return (
       <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
         <AlertTriangle size={16} className="mt-0.5 shrink-0" />
         <div>
-          <span className="font-medium">{sched.conflicts.length} schedule conflict{sched.conflicts.length > 1 ? 's' : ''}</span> between times you entered.
+          <span className="font-medium">{sched.conflicts.length} schedule conflict{sched.conflicts.length > 1 ? 's' : ''}</span> between times you entered for {semesterLabel}.
           {sched.unverified.length > 0 && ` ${sched.unverified.length} module(s) have no times — schedule not verified for them.`}
         </div>
       </div>
@@ -179,7 +188,7 @@ function ScheduleBanner({ sched }: { sched: ReturnType<typeof scheduleStatus> })
   return (
     <div className="flex items-start gap-2 rounded-lg border border-accent-200 bg-accent-50 px-4 py-3 text-sm text-accent-700">
       <Clock size={16} className="mt-0.5 shrink-0" />
-      <div>No overlaps among the times you entered. Times are your own entries, not handbook data.</div>
+      <div>No overlaps among the times you entered for {semesterLabel}. Times are your own entries, not handbook data.</div>
     </div>
   )
 }
@@ -198,7 +207,7 @@ function EntryCard({ e, m, checks, conflictSlotIds }: { e: PlanEntry; m: Module;
           <Link to={`/module/${m.id}`} className="font-semibold text-slate-900 hover:text-accent-700">{m.name}</Link>
           <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-slate-500">
             <span className="font-mono">{m.id}</span>
-            <WinterBadge status={winterStatus(m)} />
+            <AvailabilityBadge m={m} semester={store.semester} />
             <span>{m.language.raw ?? 'Language not specified'}</span>
           </div>
         </div>
@@ -304,14 +313,14 @@ function Warnings({ checks }: { checks: Check[] }) {
   )
 }
 
-function WeekView({ items, names, conflictSlotIds }: { items: Scheduled[]; names: Map<string, string>; conflictSlotIds: Set<string> }) {
+function WeekView({ items, names, conflictSlotIds, semesterLabel }: { items: Scheduled[]; names: Map<string, string>; conflictSlotIds: Set<string>; semesterLabel: string }) {
   const data = useData()
   const slots = items.flatMap((e) =>
     e.times.filter(slotValid).map((t) => ({ t, name: data.moduleById.get(e.moduleId)?.name ?? names.get(e.moduleId) ?? e.moduleId })),
   )
   return (
     <Card className="p-4">
-      <h2 className="text-sm font-semibold text-slate-900">Week overview (entered times)</h2>
+      <h2 className="text-sm font-semibold text-slate-900">Week overview — {semesterLabel} (entered times)</h2>
       {slots.length === 0 ? (
         <p className="mt-2 text-sm text-slate-500">No times entered. Schedule not verified.</p>
       ) : (
@@ -355,8 +364,8 @@ function SavedList() {
               <Link to={`/module/${m.id}`} className="min-w-0 truncate text-slate-800 hover:text-accent-700">{m.name}</Link>
               <div className="flex shrink-0 items-center gap-1">
                 <span className="text-xs text-slate-500">{fmtEcts(m.credits.value)}</span>
-                <Button size="sm" variant={store.inPlan(m.id) ? 'secondary' : 'primary'} disabled={store.inPlan(m.id)} onClick={() => store.addPlan(m)}>
-                  {store.inPlan(m.id) ? 'Planned' : 'Add'}
+                <Button size="sm" variant={store.inPlan(m.id) ? 'secondary' : 'primary'} disabled={store.inPlan(m.id)} onClick={() => store.addPlan(m)} title={`Add to ${store.semester.label}`}>
+                  {store.inPlan(m.id) ? 'Planned' : `Add to ${store.semester.shortLabel}`}
                 </Button>
                 <button onClick={() => store.toggleSaved(m.id)} className="rounded p-1 text-slate-400 hover:text-slate-700" aria-label={`Unsave ${m.name}`}><X size={14} /></button>
               </div>
@@ -368,36 +377,108 @@ function SavedList() {
   )
 }
 
+/** Both semesters side by side and the combined degree plan (each module counted once). */
+function DegreePlanCard() {
+  const data = useData()
+  const store = useStore()
+  const combined = useMemo(() => combinedPlan(store.state), [store.state])
+  const total = useMemo(() => ectsSummary(combined.plan, data.moduleById, combined.externals), [combined, data])
+  const degree = total.total - total.bySubject.ADDITIONAL - total.unassigned
+  const nameOf = (id: string) =>
+    data.moduleById.get(id)?.name ?? SEMESTERS.map((s) => store.state.semesters[s.id].externals.find((x) => x.id === id)?.title).find(Boolean) ?? id
+  return (
+    <Card className="p-4">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-900"><GraduationCap size={15} aria-hidden /> Combined degree plan</h2>
+        <Link to="/requirements" className="text-xs text-accent-700 hover:underline">Degree Requirements</Link>
+      </div>
+      <div className="mt-2 grid gap-2 text-sm sm:grid-cols-3">
+        {SEMESTERS.map((s) => {
+          const t = semesterSummary(store.state, s.id, data.moduleById).total
+          const on = s.id === store.semester.id
+          return (
+            <button
+              key={s.id}
+              type="button"
+              onClick={() => store.setActiveSemester(s.id)}
+              aria-pressed={on}
+              title={on ? 'Selected semester' : `Switch to ${s.longLabel}`}
+              className={cx('rounded-md border px-3 py-2 text-left', on ? 'border-accent-200 bg-accent-50/60' : 'border-slate-200 hover:border-slate-300')}
+            >
+              <div className="text-xs text-slate-500">{s.longLabel}</div>
+              <div className="font-semibold text-slate-900">{t} ECTS</div>
+            </button>
+          )
+        })}
+        <div className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2">
+          <div className="text-xs text-slate-500">Both semesters combined</div>
+          <div className="font-semibold text-slate-900">{total.total} ECTS</div>
+          <div className="text-xs text-slate-500">{degree} of {DEGREE_TOTAL} toward the degree · {Math.max(0, DEGREE_TOTAL - degree)} remaining</div>
+        </div>
+      </div>
+      {combined.duplicates.length > 0 && (
+        <p className="mt-2 flex items-start gap-1.5 text-xs text-amber-800">
+          <AlertTriangle size={13} className="mt-0.5 shrink-0" aria-hidden />
+          <span>
+            Planned in more than one semester (counted once, in the earliest):{' '}
+            {combined.duplicates.map((d) => `${nameOf(d.id)} (${d.semesters.map((x) => semesterById(x).label).join(' + ')})`).join('; ')}
+          </span>
+        </p>
+      )}
+      <p className="mt-2 text-xs text-slate-400">
+        Planned credits only — nothing here is completed or recognised. Unassigned modules and Additional Examinations do not count toward the {DEGREE_TOTAL} ECTS.
+      </p>
+    </Card>
+  )
+}
+
+function download(text: string, filename: string) {
+  const blob = new Blob([text], { type: 'application/json' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  a.click()
+  URL.revokeObjectURL(url)
+}
+
+/**
+ * Export the active semester or all semesters. Import either replaces (a semester file replaces that
+ * semester only; an all-plans file replaces everything) or merges (adds missing entries only).
+ * Files are validated before anything changes.
+ */
 function ImportExport() {
+  const data = useData()
   const store = useStore()
   const fileRef = useRef<HTMLInputElement>(null)
   const [msg, setMsg] = useState<string | null>(null)
-
-  const doExport = () => {
-    const blob = new Blob([exportPlan(store.state)], { type: 'application/json' })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = 'cds-plan-ws2026-27.json'
-    a.click()
-    URL.revokeObjectURL(url)
-  }
   const mode = useRef<'replace' | 'merge'>('replace')
+  const known = useMemo(() => new Set(data.modules.map((m) => m.id)), [data])
+  const hasData = (id: (typeof SEMESTERS)[number]['id']) => !!(store.state.semesters[id].plan.length || store.state.semesters[id].externals.length)
+
   const doImport = async (file: File) => {
     try {
-      const parsed = JSON.parse(await file.text())
-      if (!Array.isArray(parsed.plan) && !Array.isArray(parsed.externals)) throw new Error('No "plan" or "externals" found')
-      // files marked "mode": "merge" (or chosen via "Add from file") only add entries
-      if (mode.current === 'merge' || parsed.mode === 'merge') {
-        const added = store.mergeIn(parsed)
-        setMsg(added.length ? `Added: ${added.join(', ')}. Existing entries unchanged.` : 'Nothing new to add — everything in the file is already in your plan.')
-        return
+      let raw: unknown
+      try {
+        raw = JSON.parse(await file.text())
+      } catch {
+        throw new ImportError('The file is not valid JSON.')
       }
-      if ((store.state.plan.length || store.state.externals.length) && !confirm('Replace your current plan, saved modules and settings with the imported file?')) return
-      store.replaceState(parsed)
-      setMsg(`Imported ${(parsed.plan ?? []).length} planned module(s) and ${(parsed.externals ?? []).length} external course(s).`)
+      const imp = parseImport(raw, known, store.state.activeSemester)
+      const merge = mode.current === 'merge' || imp.mergeOnly
+      if (!merge) {
+        const what =
+          imp.kind === 'all'
+            ? 'ALL semester plans, saved modules and settings'
+            : `your ${semesterById(imp.semester).label} plan${imp.legacy ? ', saved modules and settings' : ''} (other semesters stay unchanged)`
+        const current = imp.kind === 'all' ? SEMESTERS.some((s) => hasData(s.id)) : hasData(imp.semester)
+        if (current && !confirm(`Replace ${what} with the imported file?`)) return
+      }
+      const r = store.importPlan(imp, merge ? 'merge' : 'replace')
+      const elsewhere = imp.kind === 'semester' && imp.semester !== store.state.activeSemester ? ` Switch to ${semesterById(imp.semester).label} to see it.` : ''
+      setMsg(r.message + elsewhere)
     } catch (err) {
-      setMsg(`Import failed: ${(err as Error).message}`)
+      setMsg(`Import failed: ${(err as Error).message} Nothing was changed.`)
     }
   }
   const pick = (m: 'replace' | 'merge') => {
@@ -406,15 +487,25 @@ function ImportExport() {
   }
   return (
     <div className="flex flex-wrap items-center gap-2">
-      {msg && <span className="text-xs text-slate-500">{msg}</span>}
-      <Button size="sm" onClick={doExport}><Download size={14} /> Export JSON</Button>
-      <Button size="sm" onClick={() => pick('replace')} title="Replace the whole plan with a file"><Upload size={14} /> Import JSON</Button>
-      <Button size="sm" onClick={() => pick('merge')} title="Add entries from a file without changing anything already in your plan"><Plus size={14} /> Add from file</Button>
+      {msg && <span className="w-full text-xs text-slate-600" role="status">{msg}</span>}
+      <Button size="sm" onClick={() => download(exportSemesterPlan(store.state), exportFilename('semester', store.state.activeSemester))} title={`Download the ${store.semester.label} plan`}>
+        <Download size={14} /> Export {store.semester.label}
+      </Button>
+      <Button size="sm" onClick={() => download(exportAllPlans(store.state), exportFilename('all'))} title="Download all semester plans, saved modules and settings">
+        <Download size={14} /> Export all
+      </Button>
+      <Button size="sm" onClick={() => pick('replace')} title="Replace with a file: a semester file replaces that semester only; an all-plans file replaces everything">
+        <Upload size={14} /> Import (replace)
+      </Button>
+      <Button size="sm" onClick={() => pick('merge')} title="Add entries from a file without changing anything already in your plans">
+        <Plus size={14} /> Add from file (merge)
+      </Button>
       <input
         ref={fileRef}
         type="file"
         accept="application/json,.json"
         className="hidden"
+        aria-label="Plan file"
         onChange={(e) => {
           const f = e.target.files?.[0]
           if (f) void doImport(f)

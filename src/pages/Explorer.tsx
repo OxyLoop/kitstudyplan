@@ -1,7 +1,8 @@
-import { RotateCcw, Search, SlidersHorizontal, X } from 'lucide-react'
+import { Info, RotateCcw, Search, SlidersHorizontal, X } from 'lucide-react'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { ModuleCard } from '../components/ModuleCard'
 import { Button, EmptyState, PageHeader, cx } from '../components/ui'
+import { availabilityCounts } from '../lib/availability'
 import { useData } from '../lib/data'
 import { LANG_LABEL, SEE_PROFILES, SPEC_LABEL, SUBJECT_LABEL, SUBJECT_ORDER } from '../lib/domain'
 import {
@@ -10,10 +11,13 @@ import {
   activeFilterCount,
   defaultFilters,
   matches,
+  sanitizeFilters,
   searchText,
   sortModules,
   type Filters,
+  type SemesterFilter,
 } from '../lib/filters'
+import { TERM_NAME, otherTerm, type Semester } from '../lib/semesters'
 import type { SpecType, Subject } from '../lib/types'
 import { useStore } from '../state/store'
 
@@ -23,7 +27,7 @@ const PAGE = 40
 function readSession(def: Filters): Filters {
   try {
     const raw = sessionStorage.getItem(SESSION_KEY)
-    return raw ? { ...def, ...JSON.parse(raw) } : def
+    return raw ? sanitizeFilters(JSON.parse(raw), def) : def
   } catch {
     return def
   }
@@ -31,7 +35,7 @@ function readSession(def: Filters): Filters {
 
 export default function Explorer() {
   const data = useData()
-  const { state } = useStore()
+  const { state, semester } = useStore()
   const def = useMemo(() => defaultFilters(state.settings.preferredLanguage), [state.settings.preferredLanguage])
   const [f, setF] = useState<Filters>(() => readSession(def))
   const [limit, setLimit] = useState(PAGE)
@@ -48,8 +52,8 @@ export default function Explorer() {
 
   const index = useMemo(() => new Map(data.modules.map((m) => [m.id, searchText(m)])), [data])
   const results = useMemo(
-    () => sortModules(data.modules.filter((m) => matches(m, f, { saved: state.saved, index })), f.sort),
-    [data, f, state.saved, index],
+    () => sortModules(data.modules.filter((m) => matches(m, f, { saved: state.saved, index, semester })), f.sort),
+    [data, f, state.saved, index, semester],
   )
 
   const creditValues = useMemo(
@@ -67,7 +71,8 @@ export default function Explorer() {
   const nActive = activeFilterCount(f, def)
 
   const chips: { label: string; clear: () => void }[] = []
-  if (f.semester !== 'any') chips.push({ label: f.semester === 'ws' ? 'WS 2026/27' : 'Course listed WS 26/27', clear: () => set('semester', 'any') })
+  const semOptions = semesterFilterOptions(semester)
+  if (f.semester !== 'any') chips.push({ label: semOptions.find(([v]) => v === f.semester)![1], clear: () => set('semester', 'any') })
   if (f.language !== 'any') chips.push({ label: f.language === 'english-taught' ? 'English-taught' : LANG_LABEL[f.language], clear: () => set('language', 'any') })
   if (f.programOnly) chips.push({ label: 'CDS program subjects', clear: () => set('programOnly', false) })
   f.subjects.forEach((s) => chips.push({ label: SUBJECT_LABEL[s], clear: () => set('subjects', f.subjects.filter((x) => x !== s)) }))
@@ -81,12 +86,8 @@ export default function Explorer() {
 
   const panel = (
     <div className="space-y-5 text-sm">
-      <FilterGroup title="Semester">
-        {([
-          ['ws', 'WS 2026/27', 'Course listed for WT 26/27, or recurring winter offering'],
-          ['scheduled', 'Course listed for WS 26/27', 'Only modules with a WT 26/27 course in the handbook'],
-          ['any', 'Any semester', ''],
-        ] as const).map(([v, l, h]) => (
+      <FilterGroup title={`Availability in ${semester.label}`}>
+        {semOptions.map(([v, l, h]) => (
           <Radio key={v} name="semester" checked={f.semester === v} onChange={() => set('semester', v)} label={l} hint={h} />
         ))}
       </FilterGroup>
@@ -154,8 +155,9 @@ export default function Explorer() {
     <div>
       <PageHeader
         title="Module Explorer"
-        subtitle={`${data.modules.length} modules and ${data.components.length} module components from the official handbook. Default view: WS 2026/27, English-taught, CDS subjects.`}
+        subtitle={`${data.modules.length} modules and ${data.components.length} module components from the official handbook. Default view: expected in ${semester.longLabel}, English-taught, CDS subjects.`}
       />
+      <AvailabilityNote semester={semester} />
 
       <div className="flex flex-col gap-2 sm:flex-row">
         <label className="relative flex-1">
@@ -232,6 +234,40 @@ export default function Explorer() {
             </div>
           )}
         </section>
+      </div>
+    </div>
+  )
+}
+
+function semesterFilterOptions(s: Semester): [SemesterFilter, string, string][] {
+  return [
+    ['expected', `Expected in ${s.label}`, `Confirmed for ${s.label}, regular ${TERM_NAME[s.term]} offering, or offered in both semesters`],
+    ['possible', `Expected or uncertain in ${s.label}`, `Also irregular or unspecified offerings; excludes modules normally offered in ${TERM_NAME[otherTerm(s.term)]}`],
+    ['confirmed', `Confirmed for ${s.label} only`, `Explicit ${s.label} evidence in the handbook`],
+    ['any', 'All modules (any semester)', ''],
+  ]
+}
+
+/** What "confirmed" and "expected" mean for the active semester, with the actual counts. */
+function AvailabilityNote({ semester }: { semester: Semester }) {
+  const data = useData()
+  const c = useMemo(() => availabilityCounts(data.modules, semester), [data, semester])
+  const listedTerms = useMemo(
+    () => [...new Set(data.modules.flatMap((m) => m.offering.courseListings.map((b) => b.semester)))].sort(),
+    [data],
+  )
+  const hasListings = listedTerms.includes(semester.label)
+  return (
+    <div className="mb-4 flex items-start gap-2 rounded-lg border border-sky-200 bg-sky-50 px-4 py-3 text-sm text-sky-900">
+      <Info size={16} className="mt-0.5 shrink-0" aria-hidden />
+      <div>
+        <span className="font-medium">{semester.longLabel}:</span>{' '}
+        {c.confirmed} module{c.confirmed === 1 ? '' : 's'} confirmed by explicit handbook evidence
+        {hasListings ? ` (a ${semester.label} course is listed)` : ''}, {c.regular} regular {TERM_NAME[semester.term]} offerings and {c.both} offered in both semesters.{' '}
+        {!hasListings && (
+          <>The handbook of 20/10/2026 contains course tables for {listedTerms.join(' and ')} only — none for {semester.label}. </>
+        )}
+        A handbook recurrence such as “Each {TERM_NAME[semester.term]} term” does not guarantee that a module is offered in {semester.label}; check the KIT course catalogue.
       </div>
     </div>
   )

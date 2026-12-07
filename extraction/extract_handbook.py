@@ -24,7 +24,9 @@ from pathlib import Path
 
 import pymupdf
 
+from offerings import apply_to_report, derive_offering
 from pdflines import GLYPH_STATS, Line, Span, document_lines, join_spans, page_links, reflow
+from reporting import report_md
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "public" / "data"
@@ -1013,26 +1015,9 @@ def main(pdf_path: Path) -> int:
         m["structureListings"] = [{"node": x["node"], "language": r["language"], "termOffered": r["termOffered"],
                                    "termNormalized": r.get("termNormalized"), "credits": r["credits"], "notes": r["notes"]}
                                   for x, r in zip(elig.get(m["id"], []), struct_rows.get(m["id"], []))]
-        # winter offering evidence
-        rec = m["recurrence"]["normalized"]
-        sched_ws, sched_courses, types = False, [], set()
-        for cr in m["components"]:
-            c = comp_by_id.get(cr["id"])
-            if not c:
-                continue
-            for co in c["courses"]:
-                types.update(co["types"])
-                if co["semester"]["label"] == "WS 2026/27":
-                    sched_ws = True
-                    sched_courses.append({"componentId": c["id"], "number": co["number"], "title": co["title"],
-                                          "types": co["types"], "mode": co["mode"]})
-        m["offering"] = {
-            "recurrence": rec,
-            "structureTerms": sorted({r.get("termNormalized") for r in struct_rows.get(m["id"], []) if r.get("termNormalized")}),
-            "scheduledWS2026": sched_ws,
-            "scheduledCoursesWS2026": sched_courses,
-        }
-        m["activityTypes"] = sorted(types)
+        # semester offering evidence (course listings per semester, semester notes, usage limits)
+        structure_terms = sorted({r.get("termNormalized") for r in struct_rows.get(m["id"], []) if r.get("termNormalized")})
+        m["offering"], m["activityTypes"] = derive_offering(m, comp_by_id, structure_terms)
 
     # ------------------------------------------------------------------ validation
     validate(doc, printed_toc, outline, structure, modules, components)
@@ -1273,7 +1258,7 @@ def build_report(handbook, modules, components, structure):
     codes = Counter(w["code"] for w in R.warnings)
     acodes = Counter(a["code"] for a in R.ambiguities)
     ecodes = Counter(e["code"] for e in R.errors)
-    return {
+    report = {
         "pdf": handbook["pdf"],
         "summary": {
             "modulesExtracted": len(modules),
@@ -1284,7 +1269,6 @@ def build_report(handbook, modules, components, structure):
             "errors": len(R.errors), "warnings": len(R.warnings), "ambiguities": len(R.ambiguities),
             "errorCodes": dict(ecodes), "warningCodes": dict(codes), "ambiguityCodes": dict(acodes),
             "modulesWithWinterRecurrence": sum(m["recurrence"]["normalized"] in ("WT", "WT+ST") for m in modules),
-            "modulesScheduledWS2026": sum(m["offering"]["scheduledWS2026"] for m in modules),
             "pagesProcessed": handbook["pdf"]["pages"],
             "glyphsNormalized": sum(GLYPH_STATS.values()),
             "valuesVerifiedOnPage": R.info.get("valuesVerifiedOnPage"),
@@ -1302,34 +1286,7 @@ def build_report(handbook, modules, components, structure):
             + ", ".join(f"U+{ord(k):04X}×{v}" for k, v in sorted(GLYPH_STATS.items())) + ". handbook-pages.json keeps the raw PDF text.",
         ],
     }
-
-
-def report_md(r):
-    s = r["summary"]
-    out = ["# Extraction report", "", f"Source: `{r['pdf']['file']}` ({r['pdf']['pages']} pages, sha256 `{r['pdf']['sha256'][:16]}…`)", "",
-           "## Summary", "", "| Metric | Value |", "|---|---|"]
-    for k, v in s.items():
-        if not isinstance(v, dict):
-            out.append(f"| {k} | {v} |")
-    for title, key in (("Errors", "errorCodes"), ("Warnings", "warningCodes"), ("Ambiguities", "ambiguityCodes")):
-        out += ["", f"### {title} by code", ""]
-        out += [f"- `{k}`: {v}" for k, v in sorted(s[key].items())] or ["- none"]
-    out += ["", "## Missing module fields", ""]
-    out += [f"- `{k}`: {v['count']} ({', '.join(v['ids'][:12])}{' …' if v['count'] > 12 else ''})"
-            for k, v in r["missingModuleFields"].items()] or ["- none"]
-    out += ["", "## Missing component fields", ""]
-    out += [f"- `{k}`: {v['count']} ({', '.join(v['ids'][:12])}{' …' if v['count'] > 12 else ''})"
-            for k, v in r["missingComponentFields"].items()] or ["- none"]
-    for title, key in (("Errors", "errors"), ("Warnings", "warnings"), ("Unresolved ambiguities", "ambiguities")):
-        out += ["", f"## {title}", ""]
-        items = r[key]
-        if not items:
-            out.append("- none")
-        for it in items:
-            ctx = ", ".join(f"{k}={v}" for k, v in it.items() if k not in ("code", "message"))
-            out.append(f"- **{it['code']}** {it['message']} ({ctx})")
-    out += ["", "## Notes", ""] + [f"- {n}" for n in r["notes"]]
-    return "\n".join(out) + "\n"
+    return apply_to_report(report, modules)
 
 
 if __name__ == "__main__":

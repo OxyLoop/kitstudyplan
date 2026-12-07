@@ -1,6 +1,9 @@
-import { ExternalLink, FileText } from 'lucide-react'
+import { AlertTriangle, ExternalLink, FileText } from 'lucide-react'
 import type { ButtonHTMLAttributes, ReactNode } from 'react'
-import { NOT_SPECIFIED, pdfPageUrl, sourceLabel, WINTER_STATUS_HELP, WINTER_STATUS_LABEL, type WinterStatus } from '../lib/domain'
+import { availability, availabilityHelp, availabilityLabel, type Availability } from '../lib/availability'
+import { NOT_SPECIFIED, pdfPageUrl, sourceLabel } from '../lib/domain'
+import type { Semester } from '../lib/semesters'
+import type { Module } from '../lib/types'
 import { STATUS_LABEL, type Status } from '../lib/rules'
 
 export function cx(...xs: (string | false | null | undefined)[]) {
@@ -25,11 +28,24 @@ export function Badge({ tone = 'slate', children, title }: { tone?: Tone; childr
   )
 }
 
-export function WinterBadge({ status }: { status: WinterStatus }) {
-  const tone: Record<WinterStatus, Tone> = { scheduled: 'accent', recurring: 'blue', summer: 'slate', uncertain: 'amber' }
+const AVAILABILITY_TONE: Record<Availability, Tone> = {
+  confirmed: 'accent',
+  regular: 'blue',
+  both: 'blue',
+  uncertain: 'amber',
+  'other-term': 'slate',
+  unspecified: 'slate',
+}
+
+/** Semester-aware availability of a module, from handbook evidence only (see lib/availability.ts). */
+export function AvailabilityBadge({ m, semester, showSemester = false }: { m: Module; semester: Semester; showSemester?: boolean }) {
+  const a = availability(m, semester)
+  const help = [availabilityHelp(a.status, semester), ...a.warnings.map((w) => `⚠ ${w.text}`)].join('\n')
   return (
-    <Badge tone={tone[status]} title={WINTER_STATUS_HELP[status]}>
-      {WINTER_STATUS_LABEL[status]}
+    <Badge tone={AVAILABILITY_TONE[a.status]} title={help}>
+      {a.warnings.length > 0 && <AlertTriangle size={11} aria-label="Contradictory or limiting handbook information" />}
+      {showSemester && a.status !== 'confirmed' ? `${semester.shortLabel}: ` : ''}
+      {availabilityLabel(a.status, semester)}
     </Badge>
   )
 }

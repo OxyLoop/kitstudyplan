@@ -1,10 +1,11 @@
+import { assetUrl } from './assets'
 import type { Eligibility, Module, Subject, TermNorm } from './types'
 
 export const NOT_SPECIFIED = 'Not specified in handbook'
-export const PDF_URL = `${import.meta.env.BASE_URL}mhb-master-cds.pdf`
+export const PDF_URL = assetUrl('mhb-master-cds.pdf')
 export const pdfPageUrl = (page: number) => `${PDF_URL}#page=${page}`
 export const sourceLabel = (page: number, end?: number) =>
-  `Source: Module Handbook WS 2026/27 — Page ${page}${end && end !== page ? `–${end}` : ''}`
+  `Source: Module Handbook (WS 2026/27 edition, 20/10/2026) — Page ${page}${end && end !== page ? `–${end}` : ''}`
 
 export const SUBJECT_LABEL: Record<Subject, string> = {
   MATH: 'Mathematics for CDS',
@@ -94,36 +95,7 @@ export function subjectsOf(m: Module): Subject[] {
 
 // ------------------------------------------------------------------ offering
 
-export type WinterStatus = 'scheduled' | 'recurring' | 'summer' | 'uncertain'
-
-/**
- * Evidence for Winter Semester 2026/27, strongest first:
- *  scheduled  – a component's course table lists a course for "WT 26/27"
- *  recurring  – module recurrence is "Each winter term" / "Each term", but no WT 26/27 course is listed
- *  summer     – recurrence is summer only and no WT 26/27 course is listed
- *  uncertain  – irregular, "see annotations" or unknown, and no WT 26/27 course is listed
- */
-export function winterStatus(m: Module): WinterStatus {
-  if (m.offering.scheduledWS2026) return 'scheduled'
-  const r = m.recurrence.normalized
-  if (r === 'WT' || r === 'WT+ST') return 'recurring'
-  if (r === 'ST') return 'summer'
-  return 'uncertain'
-}
-
-export const WINTER_STATUS_LABEL: Record<WinterStatus, string> = {
-  scheduled: 'Course listed for WS 26/27',
-  recurring: 'Recurring winter offering',
-  summer: 'Summer term only',
-  uncertain: 'Irregular / unknown',
-}
-
-export const WINTER_STATUS_HELP: Record<WinterStatus, string> = {
-  scheduled: 'The handbook lists at least one course for "WT 26/27" in a module component. Exact meeting times are not part of the handbook.',
-  recurring: 'The module is offered each winter term (or each term) according to the handbook, but no WS 2026/27 course is listed yet.',
-  summer: 'The handbook lists this module as offered each summer term and lists no course for WS 2026/27.',
-  uncertain: 'The handbook gives an irregular, unknown or "see annotations" offering and lists no WS 2026/27 course. Do not assume it is available.',
-}
+// Semester availability (confirmed / regular / both / …) lives in ./availability.ts.
 
 export type OfferPattern = 'WT' | 'WT+ST' | 'ST' | 'OTHER'
 export function offerPattern(m: Module): OfferPattern {

@@ -67,6 +67,40 @@ export interface ScheduledCourse {
   mode: string | null
 }
 
+export interface CourseListing {
+  semester: string
+  term: 'WT' | 'ST'
+  courses: ScheduledCourse[]
+}
+
+export type OfferingNoteKind =
+  | 'offered'
+  | 'first-offered'
+  | 'not-offered'
+  | 'last-offered'
+  | 'available-from'
+  | 'other-module'
+  | 'mention'
+
+export interface OfferingNote {
+  semester: string
+  term: 'WT' | 'ST'
+  kind: OfferingNoteKind
+  text: string
+  page: number | null
+  sourceId: string
+  sourceKind: 'module' | 'component'
+  field: string
+}
+
+export interface UsageLimit {
+  kind: 'until' | 'from'
+  date: string // YYYY-MM-DD
+  raw: string
+  path: string | null
+  page: number
+}
+
 export interface Module {
   id: string
   number: string
@@ -99,11 +133,16 @@ export interface Module {
     credits: string
     notes: string[]
   }[]
+  /** Semester offering evidence (extraction/offerings.py). Availability per semester is derived in lib/availability.ts. */
   offering: {
     recurrence: TermNorm
     structureTerms: TermNorm[]
-    scheduledWS2026: boolean
-    scheduledCoursesWS2026: ScheduledCourse[]
+    /** Courses printed in component course tables, grouped by semester label ("WS 2026/27", "SS 2026"). */
+    courseListings: CourseListing[]
+    /** Sentences naming a specific semester, classified by explicit wording only. */
+    notes: OfferingNote[]
+    /** "Usage until/from" limits of structure listings. */
+    usage: UsageLimit[]
   }
   activityTypes: string[]
 }

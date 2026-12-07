@@ -4,7 +4,8 @@
  * conflict detection. Nothing here invents dates or times; missing data stays "not verified".
  */
 import campusData from '../data/campus-events.json'
-import { DAYS, EMPTY_TIMETABLE, slotValid, toMinutes, type AppState, type Day, type ExternalCourse, type PlanEntry, type TimetablePrefs } from './planner'
+import { DAYS, EMPTY_TIMETABLE, slotValid, toMinutes, type Day, type ExternalCourse, type PlanEntry, type SemesterPlan, type TimetablePrefs } from './planner'
+import { DEFAULT_SEMESTER, semesterById } from './semesters'
 import type { Module, Subject } from './types'
 
 // ------------------------------------------------------------------ types
@@ -83,6 +84,14 @@ const base = campusData as unknown as {
 }
 export const CAMPUS_META = base.meta
 export const BASE_EVENTS = base.events
+
+/**
+ * Campus events of one semester (matched by the event's semester label, e.g. "WS 2026/27").
+ * Verified WS 2026/27 appointments therefore never appear in another semester's timetable.
+ */
+export function eventsForSemester(label: string, events: CampusEvent[] = BASE_EVENTS): CampusEvent[] {
+  return events.filter((e) => e.semester === label)
+}
 export const VERIFIED_EXTERNALS = base.externalCourses
 
 // ------------------------------------------------------------------ effective events
@@ -98,10 +107,15 @@ export interface EffectiveEvents {
  * Base data (handbook mapping + manually verified records) overlaid with the student's imports.
  * Manually verified schedules are never replaced silently by an import.
  */
-export function effectiveEvents(prefs: TimetablePrefs = EMPTY_TIMETABLE, baseEvents: CampusEvent[] = BASE_EVENTS): EffectiveEvents {
-  const byNumber = new Map(baseEvents.map((e) => [e.eventNumber, e]))
+export function effectiveEvents(
+  prefs: TimetablePrefs = EMPTY_TIMETABLE,
+  baseEvents: CampusEvent[] = eventsForSemester(semesterById(DEFAULT_SEMESTER).label),
+  semesterLabel?: string,
+): EffectiveEvents {
+  const inSemester = (e: CampusEvent) => !semesterLabel || e.semester === semesterLabel
+  const byNumber = new Map(baseEvents.filter(inSemester).map((e) => [e.eventNumber, e]))
   const review: EffectiveEvents['review'] = []
-  for (const imp of prefs.imported) {
+  for (const imp of prefs.imported.filter(inSemester)) {
     const cur = byNumber.get(imp.eventNumber)
     if (cur && cur.scheduleStatus === 'verified' && cur.source === 'manual' && !prefs.acceptedImports.includes(imp.eventNumber)) {
       if (!sameAppointments(cur.appointments, imp.appointments)) review.push({ manual: cur, imported: imp })
@@ -190,12 +204,15 @@ export interface Timetable {
   events: EffectiveEvents
 }
 
-/** Everything in the current WS 2026/27 plan that has times: campus appointments, manual times, external courses. */
+/** Everything in one semester plan that has times: campus appointments, manual times, external courses. */
 export function buildTimetable(
-  state: Pick<AppState, 'plan' | 'externals'> & { timetable?: TimetablePrefs },
+  state: Pick<SemesterPlan, 'plan' | 'externals'> & { timetable?: TimetablePrefs },
   moduleById: Map<string, Module>,
-  ev: EffectiveEvents = effectiveEvents(state.timetable),
+  ev?: EffectiveEvents,
+  /** The semester of this plan; only campus events of this semester are used. */
+  semesterLabel: string = semesterById(DEFAULT_SEMESTER).label,
 ): Timetable {
+  ev ??= effectiveEvents(state.timetable, eventsForSemester(semesterLabel), semesterLabel)
   const prefs = state.timetable ?? EMPTY_TIMETABLE
   const items: TItem[] = []
   const unverified: string[] = []
@@ -225,8 +242,8 @@ export function buildTimetable(
 }
 
 /** Items of a single module as if it were planned (Explorer / module page). */
-export function moduleItems(m: Module, ev: EffectiveEvents, prefs: TimetablePrefs, entry?: PlanEntry): TItem[] {
-  const tt = buildTimetable({ plan: [entry ?? { moduleId: m.id, category: null, note: '', times: [], addedAt: 0 }], externals: [], timetable: prefs }, new Map([[m.id, m]]), ev)
+export function moduleItems(m: Module, ev: EffectiveEvents, prefs: TimetablePrefs, entry?: PlanEntry, semesterLabel?: string): TItem[] {
+  const tt = buildTimetable({ plan: [entry ?? { moduleId: m.id, category: null, note: '', times: [], addedAt: 0 }], externals: [], timetable: prefs }, new Map([[m.id, m]]), ev, semesterLabel)
   return tt.items
 }
 

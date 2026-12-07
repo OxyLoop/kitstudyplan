@@ -9,10 +9,12 @@ import type {
   Regulations,
 } from './types'
 
+import { assetUrl } from './assets'
+
 const DataContext = createContext<Dataset | null>(null)
 
 async function getJson<T>(name: string): Promise<T> {
-  const res = await fetch(`${import.meta.env.BASE_URL}data/${name}`)
+  const res = await fetch(assetUrl(`data/${name}`))
   if (!res.ok) throw new Error(`Could not load ${name} (${res.status}). Run the extraction first: npm run extract`)
   return res.json() as Promise<T>
 }
