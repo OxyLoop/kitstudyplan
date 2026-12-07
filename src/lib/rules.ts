@@ -3,26 +3,29 @@
  * program structure (PDF pages 33–66). It never claims official approval: results are
  * planning hints with explicit source pages.
  */
+import { availability, availabilityLabel } from './availability'
 import {
   EE_FOCI,
   SUBJECT_LABEL,
   VARIABLE_SUBJECTS,
   isNone,
   languageClass,
-  winterStatus,
 } from './domain'
 import {
   RECOGNITION_LABEL,
   REGISTRATION_LABEL,
   assignmentOptions,
+  combinedPlan,
   ectsSummary,
   externalCounts,
+  planOf,
   scheduleItems,
   scheduleStatus,
   type AppState,
   type ExternalCourse,
   type PlanEntry,
 } from './planner'
+import { SEMESTER_IDS, semesterById } from './semesters'
 import type { Dataset, Module, StructureNode, Subject } from './types'
 
 export type Status = 'valid' | 'incomplete' | 'conflict' | 'approval' | 'unverifiable'
@@ -129,16 +132,37 @@ function requirementGroups(n: StructureNode) {
 
 // ------------------------------------------------------------------ main
 
+/**
+ * Semester-scope checks look at the active semester's plan; subject maxima, the 80-ECTS rule, group
+ * limits and every degree-scope check use the combined plan of all semesters, in which a module (or
+ * external course) planned in several semesters counts once (see combinedPlan).
+ */
 export function runChecks(state: AppState, d: Dataset): Check[] {
-  const { plan, settings } = state
-  const externals = state.externals ?? []
-  externalNames = new Map(externals.map((x) => [x.id, x.title]))
+  const { settings } = state
+  const sem = semesterById(state.activeSemester)
+  const { plan: semPlan, externals: semExternals } = planOf(state, sem.id)
+  const combined = combinedPlan(state)
+  const { plan, externals } = combined
+  externalNames = new Map(SEMESTER_IDS.flatMap((id) => planOf(state, id).externals.map((x) => [x.id, x.title] as const)))
   const checks: Check[] = []
   const add = (c: Check) => checks.push(c)
   const summary = ectsSummary(plan, d.moduleById, externals)
+  const elsewhere = (id: string) => (combined.duplicates.find((x) => x.id === id)?.semesters ?? []).filter((s) => s !== sem.id)
+
+  // ---------------- the same module in more than one semester plan
+  for (const dup of combined.duplicates) {
+    if (!dup.semesters.includes(sem.id)) continue
+    const others = elsewhere(dup.id).map((s) => semesterById(s).label)
+    const counted = semesterById(dup.semesters[0]).label
+    add({
+      id: `dup-${dup.id}`, scope: 'semester', status: 'conflict', pages: [22], moduleIds: [dup.id],
+      title: `${name(d, dup.id)}: also planned in ${others.join(', ')}`,
+      detail: `A ${dup.kind === 'module' ? 'module' : 'course'} can be credited only once. In the combined degree plan it is counted once, in ${counted}; remove it from the other semester if you do not intend to repeat it.`,
+    })
+  }
 
   // ---------------- manually entered external courses (not handbook data)
-  for (const x of externals) {
+  for (const x of semExternals) {
     if (x.registration === 'rejected') {
       add({
         id: `ext-rejected-${x.id}`, scope: 'semester', status: 'conflict', pages: [], moduleIds: [x.id],
@@ -177,7 +201,7 @@ export function runChecks(state: AppState, d: Dataset): Check[] {
   }
 
   // ---------------- per-module semester checks
-  for (const e of plan) {
+  for (const e of semPlan) {
     const m = d.moduleById.get(e.moduleId)
     if (!m) continue
     const opts = assignmentOptions(m, settings)
@@ -196,24 +220,32 @@ export function runChecks(state: AppState, d: Dataset): Check[] {
           detail: opt?.reason ?? 'The handbook does not list this module in the assigned subject.',
         })
     }
-    const ws = winterStatus(m)
-    if (ws === 'summer')
+    const av = availability(m, sem)
+    const mismatch = av.warnings.find((w) => w.code === 'recurrence-mismatch')
+    if (av.status === 'other-term')
       add({
         id: `term-${m.id}`, scope: 'semester', status: 'conflict', pages: [m.pages.start], moduleIds: [m.id],
-        title: `${m.name}: summer-term module`,
-        detail: `Recurrence: "${m.recurrence.raw}". No course for WT 26/27 is listed in the handbook.`,
+        title: `${m.name}: ${availabilityLabel('other-term', sem).toLowerCase()}`,
+        detail: `Recurrence: "${m.recurrence.raw}". The handbook gives no evidence for ${sem.label}.`,
       })
-    else if (ws === 'scheduled' && m.recurrence.normalized !== 'WT' && m.recurrence.normalized !== 'WT+ST')
+    else if (mismatch)
       add({
         id: `term-${m.id}`, scope: 'semester', status: 'unverifiable', pages: [m.pages.start], moduleIds: [m.id],
         title: `${m.name}: offering information is inconsistent`,
-        detail: `Recurrence: "${m.recurrence.raw ?? 'Not specified in handbook'}", but a component lists a WT 26/27 course (${[...new Set(m.offering.scheduledCoursesWS2026.map((c) => c.title))].join('; ')}). Check whether the full module is actually offered this winter.`,
+        detail: mismatch.text,
       })
-    else if (ws === 'uncertain')
+    else if (av.status === 'uncertain' || av.status === 'unspecified')
       add({
         id: `term-${m.id}`, scope: 'semester', status: 'unverifiable', pages: [m.pages.start], moduleIds: [m.id],
-        title: `${m.name}: winter offering not confirmed`,
-        detail: `Recurrence: "${m.recurrence.raw ?? 'Not specified in handbook'}" and no WT 26/27 course is listed. Check the KIT course catalogue.`,
+        title: `${m.name}: ${sem.label} offering not confirmed`,
+        detail: `Recurrence: "${m.recurrence.raw ?? 'Not specified in handbook'}" and no ${sem.label} evidence in the handbook. Check the KIT course catalogue.`,
+      })
+    for (const w of av.warnings.filter((w) => w.code !== 'recurrence-mismatch'))
+      add({
+        id: `avail-${w.code}-${m.id}`, scope: 'semester', status: w.code === 'last-chance' ? 'unverifiable' : 'conflict',
+        pages: w.page ? [w.page] : [m.pages.start], moduleIds: [m.id],
+        title: `${m.name}: ${w.code === 'last-chance' ? `last offering in ${sem.label}` : w.code.startsWith('usage') ? 'usage limit' : `may not be offered in ${sem.label}`}`,
+        detail: w.text + (w.quote ? `\n“${w.quote}”` : ''),
       })
     const pre = m.sections.prerequisites?.text
     const modeled = m.sections.modeledPrerequisites?.text
@@ -276,7 +308,7 @@ export function runChecks(state: AppState, d: Dataset): Check[] {
       add({
         id: `max-${r.subject}`, scope: 'semester', status: 'conflict', pages: [r.page, 21],
         title: `${SUBJECT_LABEL[r.subject]}: ${v} ECTS exceeds ${r.max}`,
-        detail: `At most ${r.max} ECTS can be credited in ${SUBJECT_LABEL[r.subject]}.`,
+        detail: `At most ${r.max} ECTS can be credited in ${SUBJECT_LABEL[r.subject]} (all planned semesters combined).`,
         moduleIds: plannedIn(plan, r.subject).map((e) => e.moduleId),
       })
   }
@@ -348,12 +380,12 @@ export function runChecks(state: AppState, d: Dataset): Check[] {
     }
   }
 
-  // ---------------- schedule
-  const sch = scheduleStatus(scheduleItems(plan, externals))
+  // ---------------- schedule (within the active semester only)
+  const sch = scheduleStatus(scheduleItems(semPlan, semExternals))
   if (sch.kind === 'conflicts')
     add({
       id: 'schedule', scope: 'semester', status: 'conflict', pages: [],
-      title: `${sch.conflicts.length} time conflict${sch.conflicts.length > 1 ? 's' : ''} in entered times`,
+      title: `${sch.conflicts.length} time conflict${sch.conflicts.length > 1 ? 's' : ''} in entered ${sem.label} times`,
       detail: sch.conflicts.map((c) => `${name(d, c.a.moduleId)} (${c.a.slot.day} ${c.a.slot.start}–${c.a.slot.end}) overlaps ${name(d, c.b.moduleId)} (${c.b.slot.day} ${c.b.slot.start}–${c.b.slot.end})`).join('\n'),
       moduleIds: [...new Set(sch.conflicts.flatMap((c) => [c.a.moduleId, c.b.moduleId]))],
     })
@@ -367,6 +399,13 @@ export function runChecks(state: AppState, d: Dataset): Check[] {
       })
 
   // ================= degree-level checks (Degree Requirements page) =================
+  if (combined.duplicates.length)
+    add({
+      id: 'duplicates', scope: 'degree', pages: [22], status: 'conflict',
+      title: `${combined.duplicates.length} module${combined.duplicates.length > 1 ? 's' : ''} planned in more than one semester`,
+      detail: combined.duplicates.map((x) => `${name(d, x.id)}: ${x.semesters.map((s) => semesterById(s).label).join(' and ')} — counted once, in ${semesterById(x.semesters[0]).label}`).join('\n'),
+      moduleIds: combined.duplicates.map((x) => x.id),
+    })
   for (const r of REQUIREMENTS) {
     const v = summary.bySubject[r.subject]
     if (v > r.max) continue // reported above

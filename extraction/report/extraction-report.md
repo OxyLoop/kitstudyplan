@@ -15,7 +15,11 @@ Source: `mhb-master-cds.pdf` (1168 pages, sha256 `dcd3c00050a1eb87…`)
 | warnings | 92 |
 | ambiguities | 1 |
 | modulesWithWinterRecurrence | 162 |
-| modulesScheduledWS2026 | 164 |
+| modulesWithSummerRecurrence | 172 |
+| modulesWithCourseListings | SS 2026: 166, WS 2026/27: 164 |
+| modulesWithExplicitOfferingNotes | SS 2027: 1 |
+| modulesWithSemesterNotes | 15 |
+| modulesWithUsageLimits | 5 |
 | pagesProcessed | 1168 |
 | glyphsNormalized | 13 |
 | valuesVerifiedOnPage | 4735 |
@@ -151,6 +155,6 @@ Source: `mhb-master-cds.pdf` (1168 pages, sha256 `dcd3c00050a1eb87…`)
 ## Notes
 
 - Study plan Tables 1-5 (pages 21, 29-32) are images without a text layer and are referenced by page only.
-- Recurring offering (module 'Recurrence') is distinct from a course actually listed for 'WT 26/27' in a component's Courses table.
+- Semester offering evidence is kept per semester: course-table listings (the handbook lists 'WT 26/27' and 'ST 2026' courses only), explicitly worded semester notes, and usage limits. A recurrence such as 'Each summer term' is not a confirmation for a specific semester.
 - No weekly meeting times are present in the handbook; none are extracted.
 - Ligature/symbol glyphs were normalised (e.g. U+FB01 'ﬁ' -> 'fi', U+01AF -> 'ff' in the disclaimer font, U+F0B7 -> '•'): U+01AF×4, U+F0B7×2, U+FB01×6, U+FB02×1. handbook-pages.json keeps the raw PDF text.

@@ -4,7 +4,8 @@ import { Link } from 'react-router-dom'
 import { Card, PageHeader, PageRef, StatusBadge, cx } from '../components/ui'
 import { useData } from '../lib/data'
 import { SPEC_LABEL, SUBJECT_LABEL } from '../lib/domain'
-import { ectsSummary } from '../lib/planner'
+import { combinedPlan, ectsSummary, semesterSummary } from '../lib/planner'
+import { SEMESTERS, semesterById } from '../lib/semesters'
 import { REQUIREMENTS, STATUS_LABEL, STATUS_ORDER, runChecks, variableOverrun, type Status } from '../lib/rules'
 import { useStore } from '../state/store'
 
@@ -23,10 +24,14 @@ const RULES: { text: string; pages: number[] }[] = [
 
 export default function Requirements() {
   const data = useData()
-  const { state } = useStore()
+  const { state, semester } = useStore()
   const checks = useMemo(() => runChecks(state, data), [state, data])
-  const summary = ectsSummary(state.plan, data.moduleById, state.externals)
-  const over = variableOverrun(state.plan, data, 0, state.externals)
+  const combined = useMemo(() => combinedPlan(state), [state])
+  const summary = ectsSummary(combined.plan, data.moduleById, combined.externals)
+  const perSemester = SEMESTERS.map((x) => ({ s: x, sum: semesterSummary(state, x.id, data.moduleById) }))
+  const over = variableOverrun(combined.plan, data, 0, combined.externals)
+  const nameOf = (id: string) =>
+    data.moduleById.get(id)?.name ?? SEMESTERS.map((x) => state.semesters[x.id].externals.find((e) => e.id === id)?.title).find(Boolean) ?? id
   const degree = checks.filter((c) => c.scope === 'degree')
   const semesterIssues = checks.filter((c) => c.scope === 'semester' && c.status !== 'valid')
   const s = state.settings
@@ -35,7 +40,7 @@ export default function Requirements() {
     <div className="space-y-5">
       <PageHeader
         title="Degree Requirements"
-        subtitle="A lightweight rules check of your planned modules against the CDS study plan (SPO 2026). Planning aid only — it does not grant any official approval."
+        subtitle="A lightweight rules check of all your semester plans combined against the CDS study plan (SPO 2026). A module planned in more than one semester is counted once. Planned credits only — nothing is completed. Planning aid only — it does not grant any official approval."
       />
 
       <Card className="flex flex-wrap items-center gap-x-6 gap-y-2 p-4 text-sm">
@@ -51,12 +56,13 @@ export default function Requirements() {
       </div>
 
       <Card className="overflow-x-auto">
-        <table className="w-full min-w-[560px] text-sm">
+        <table className="w-full min-w-[640px] text-sm">
           <thead className="border-b border-slate-200 text-left text-xs text-slate-500">
             <tr>
               <th className="p-3 font-medium">Subject</th>
               <th className="p-3 font-medium">Required</th>
-              <th className="p-3 font-medium">Planned (WS 26/27)</th>
+              {perSemester.map(({ s: x }) => <th key={x.id} className="p-3 font-medium">{x.shortLabel}</th>)}
+              <th className="p-3 font-medium">Combined</th>
               <th className="p-3 font-medium">Progress</th>
               <th className="p-3 font-medium">Source</th>
             </tr>
@@ -69,6 +75,7 @@ export default function Requirements() {
                 <tr key={r.subject} className="border-b border-slate-100 last:border-b-0">
                   <td className="p-3 font-medium text-slate-800">{SUBJECT_LABEL[r.subject]}</td>
                   <td className="p-3 text-slate-600">{r.min === r.max ? r.min : `${r.min}–${r.max}`} ECTS</td>
+                  {perSemester.map(({ s: x, sum }) => <td key={x.id} className="p-3 text-slate-600">{sum.bySubject[r.subject]}</td>)}
                   <td className={cx('p-3', v > r.max ? 'font-semibold text-red-700' : 'text-slate-800')}>{v} ECTS{summary.unverifiedBySubject[r.subject] > 0 && <span className="block text-xs text-amber-700">incl. {summary.unverifiedBySubject[r.subject]} pending recognition</span>}</td>
                   <td className="p-3">
                     <div className="h-1.5 w-32 overflow-hidden rounded bg-slate-100">
@@ -82,17 +89,35 @@ export default function Requirements() {
             <tr className="bg-slate-50">
               <td className="p-3 font-medium">Variable subjects total</td>
               <td className="p-3 text-slate-600">80 ECTS (one final overrun permitted)</td>
+              {perSemester.map(({ s: x }) => <td key={x.id} />)}
               <td className="p-3">{over.total} ECTS</td>
               <td className="p-3 text-xs text-slate-500">{over.overrunModule ? `Overrun by ${data.moduleById.get(over.overrunModule)?.name}` : ''}</td>
               <td className="p-3"><PageRef page={21} /></td>
+            </tr>
+            <tr className="border-t border-slate-200">
+              <td className="p-3 font-medium">All planned ECTS</td>
+              <td className="p-3 text-slate-600">120 ECTS degree</td>
+              {perSemester.map(({ s: x, sum }) => <td key={x.id} className="p-3 text-slate-600">{sum.total}</td>)}
+              <td className="p-3 font-medium">{summary.total} ECTS</td>
+              <td className="p-3 text-xs text-slate-500" colSpan={2}>{summary.unassigned ? `${summary.unassigned} ECTS not yet assigned to a subject` : ''}</td>
             </tr>
           </tbody>
         </table>
       </Card>
 
+      {combined.duplicates.length > 0 && (
+        <Card className="border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
+          <h2 className="font-semibold">Planned in more than one semester</h2>
+          <p className="mt-1 text-xs">Counted once (in the earliest semester). Remove the duplicate from one plan.</p>
+          <ul className="mt-2 list-disc space-y-0.5 pl-5">
+            {combined.duplicates.map((d) => <li key={d.id}>{nameOf(d.id)} — {d.semesters.map((x) => semesterById(x).label).join(', ')}</li>)}
+          </ul>
+        </Card>
+      )}
+
       {semesterIssues.length > 0 && (
         <Card className="p-4">
-          <h2 className="text-sm font-semibold text-slate-900">Issues in the current WS 2026/27 plan</h2>
+          <h2 className="text-sm font-semibold text-slate-900">Issues in the current {semester.label} plan</h2>
           <p className="text-xs text-slate-500">Details are in the <Link to="/planner" className="text-accent-700 hover:underline">planner</Link>.</p>
           <div className="mt-2 flex flex-wrap gap-2 text-xs">
             {STATUS_ORDER.map((st) => {

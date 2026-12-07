@@ -2,7 +2,8 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { buildDataset } from '../lib/data'
-import { eligibilityLabels, isNone, languageClass, winterStatus } from '../lib/domain'
+import { EXPECTED, availability } from '../lib/availability'
+import { eligibilityLabels, isNone, languageClass } from '../lib/domain'
 import { defaultFilters, matches, searchText } from '../lib/filters'
 import {
   EMPTY_STATE,
@@ -11,14 +12,18 @@ import {
   ectsSummary,
   findConflicts,
   mergeState,
+  planOf,
   sanitizeExternal,
   sanitizeState,
   scheduleItems,
   scheduleStatus,
+  updateSemester,
   type AppState,
+  type ExternalCourse,
   type PlanEntry,
 } from '../lib/planner'
 import { runChecks, variableOverrun } from '../lib/rules'
+import { SEMESTERS } from '../lib/semesters'
 import { moduleSummary } from '../lib/summary'
 
 const dir = join(__dirname, '../../public/data')
@@ -35,11 +40,11 @@ const mod = (id: string) => data.moduleById.get(id)!
 const entry = (moduleId: string, category: PlanEntry['category'], addedAt = 0, times: PlanEntry['times'] = []): PlanEntry => ({
   moduleId, category, note: '', times, addedAt,
 })
-const withPlan = (plan: PlanEntry[], settings: Partial<AppState['settings']> = {}): AppState => ({
-  ...EMPTY_STATE,
-  plan,
-  settings: { ...EMPTY_STATE.settings, ...settings },
-})
+const WS = SEMESTERS[0]
+/** A v2 state whose WS 2026/27 plan holds `plan` (the first release had only this plan). */
+const withPlan = (plan: PlanEntry[], settings: Partial<AppState['settings']> = {}): AppState =>
+  updateSemester({ ...EMPTY_STATE, settings: { ...EMPTY_STATE.settings, ...settings } }, 'WS2026', (p) => ({ ...p, plan }))
+const withExternals = (s: AppState, externals: ExternalCourse[]) => updateSemester(s, 'WS2026', (p) => ({ ...p, externals }))
 
 describe('extracted dataset', () => {
   it('contains every module and component listed in the table of contents', () => {
@@ -110,23 +115,26 @@ describe('extracted dataset', () => {
   })
 })
 
-describe('winter-term filtering', () => {
+describe('winter-term filtering (WS 2026/27)', () => {
   const index = new Map(data.modules.map((m) => [m.id, searchText(m)]))
-  const run = (f = defaultFilters()) => data.modules.filter((m) => matches(m, f, { saved: [], index }))
+  const run = (f = defaultFilters()) => data.modules.filter((m) => matches(m, f, { saved: [], index, semester: WS }))
 
   it('default filter keeps only WS 2026/27, English-taught, CDS-creditable modules', () => {
     const res = run()
     expect(res.length).toBeGreaterThan(50)
     for (const m of res) {
-      expect(['scheduled', 'recurring']).toContain(winterStatus(m))
+      expect(EXPECTED).toContain(availability(m, WS).status)
       expect(['EN', 'DE/EN']).toContain(languageClass(m))
     }
   })
 
   it('never treats irregular modules without a WT 26/27 course as winter offerings', () => {
-    for (const m of data.modules)
-      if (!m.offering.scheduledWS2026 && ['IRREGULAR', 'SEE_NOTES', 'UNKNOWN'].includes(m.recurrence.normalized))
-        expect(winterStatus(m)).toBe('uncertain')
+    for (const m of data.modules) {
+      const a = availability(m, WS)
+      if (!a.listings.length && !a.confirmingNotes.length && ['IRREGULAR', 'SEE_NOTES'].includes(m.recurrence.normalized))
+        expect(a.status).toBe('uncertain')
+      if (!a.listings.length && !a.confirmingNotes.length) expect(a.status).not.toBe('confirmed')
+    }
   })
 
   it('removing filters exposes the complete catalog', () => {
@@ -145,13 +153,13 @@ describe('planner', () => {
   it('prevents duplicate selections', () => {
     let s = addToPlan(EMPTY_STATE, mod('M-INFO-105623'))
     s = addToPlan(s, mod('M-INFO-105623'))
-    expect(s.plan).toHaveLength(1)
+    expect(planOf(s).plan).toHaveLength(1)
   })
 
   it('auto-assigns only when exactly one subject is possible', () => {
-    expect(addToPlan(EMPTY_STATE, mod('M-INFO-105623')).plan[0].category).toBeNull()
+    expect(planOf(addToPlan(EMPTY_STATE, mod('M-INFO-105623'))).plan[0].category).toBeNull()
     const mathOnly = data.modules.find((m) => new Set(m.eligibility.map((e) => e.subject)).size === 1 && m.eligibility[0].subject === 'MATH')!
-    expect(addToPlan(EMPTY_STATE, mathOnly).plan[0].category).toBe('MATH')
+    expect(planOf(addToPlan(EMPTY_STATE, mathOnly)).plan[0].category).toBe('MATH')
   })
 
   it('counts each module exactly once in its assigned subject', () => {
@@ -190,14 +198,18 @@ describe('planner', () => {
   })
 
   it('round-trips through persistence and drops invalid/duplicate data', () => {
-    const state = withPlan([entry('M-INFO-105623', 'CS', 1, [{ id: 'x', day: 'Wed', start: '09:00', end: '10:00' }])], { seeProfile: 'Process Engineering', targetEcts: 30 })
+    const state = updateSemester(
+      withPlan([entry('M-INFO-105623', 'CS', 1, [{ id: 'x', day: 'Wed', start: '09:00', end: '10:00' }])], { seeProfile: 'Process Engineering' }),
+      'WS2026',
+      (p) => ({ ...p, targetEcts: 30 }),
+    )
     const restored = sanitizeState(JSON.parse(JSON.stringify(state)), new Set(data.modules.map((m) => m.id)))
     expect(restored).toEqual({ ...state, saved: [], compare: [] })
     const dirty = sanitizeState(
       { plan: [entry('M-INFO-105623', 'CS'), entry('M-INFO-105623', 'MATH'), entry('M-FAKE-000000', 'CS'), { moduleId: 5 }], compare: ['M-INFO-105623', 'M-BGU-100340', 'M-MATH-102919', 'M-INFO-100738'], settings: { specialization: 'XYZ' } },
       new Set(data.modules.map((m) => m.id)),
     )
-    expect(dirty.plan.map((e) => e.moduleId)).toEqual(['M-INFO-105623'])
+    expect(planOf(dirty).plan.map((e) => e.moduleId)).toEqual(['M-INFO-105623'])
     expect(dirty.compare).toHaveLength(3)
     expect(dirty.settings.specialization).toBeNull()
   })
@@ -230,7 +242,7 @@ describe('academic rules', () => {
   })
 
   it('reports summer-only modules and unassigned modules', () => {
-    const summer = data.modules.find((m) => winterStatus(m) === 'summer')!
+    const summer = data.modules.find((m) => availability(m, WS).status === 'other-term')!
     const checks = runChecks(withPlan([entry(summer.id, null)]), data)
     expect(checks.find((c) => c.id === `term-${summer.id}`)?.status).toBe('conflict')
     expect(checks.find((c) => c.id === `assign-${summer.id}`)?.status).toBe('incomplete')
@@ -309,11 +321,11 @@ describe('external courses (not in the Module Handbook)', () => {
   })
 
   it('keeps IQ at "requires manual approval" until recognition is confirmed', () => {
-    const pending = runChecks({ ...withPlan([]), externals: [german] }, data)
+    const pending = runChecks(withExternals(withPlan([]), [german]), data)
     expect(pending.find((c) => c.id === 'iq')?.status).toBe('approval')
     expect(pending.find((c) => c.id === 'range-IQ')?.status).toBe('approval')
     expect(pending.find((c) => c.id === `ext-rec-${german.id}`)?.status).toBe('approval')
-    const confirmed = runChecks({ ...withPlan([]), externals: [{ ...german, recognition: 'confirmed' }] }, data)
+    const confirmed = runChecks(withExternals(withPlan([]), [{ ...german, recognition: 'confirmed' }]), data)
     expect(confirmed.find((c) => c.id === 'iq')?.status).toBe('valid')
   })
 
@@ -321,14 +333,29 @@ describe('external courses (not in the Module Handbook)', () => {
     const legacy = { version: 1, plan: [entry('M-INFO-105623', 'CS', 1)], planNotes: 'keep me', saved: ['M-BGU-100340'], compare: [], settings: { seeProfile: 'Process Engineering' } }
     const known = new Set(data.modules.map((m) => m.id))
     const current = sanitizeState(legacy, known)
-    expect(current.externals).toEqual([])
+    expect(planOf(current).externals).toEqual([])
     const { state, added } = mergeState(current, sanitizeState({ externals: [german], plan: [entry('M-INFO-105623', 'MATH')] }, known))
     expect(added).toEqual([german.title])
-    expect(state.plan).toEqual(current.plan) // existing module untouched (category stays CS)
-    expect(state.planNotes).toBe('keep me')
+    expect(planOf(state).plan).toEqual(planOf(current).plan) // existing module untouched (category stays CS)
+    expect(planOf(state).planNotes).toBe('keep me')
     expect(state.saved).toEqual(['M-BGU-100340'])
     expect(state.settings).toEqual(current.settings)
-    expect(state.externals).toEqual([german])
+    expect(planOf(state).externals).toEqual([german])
     expect(mergeState(state, sanitizeState({ externals: [german] }, known)).added).toEqual([]) // no duplicates
+  })
+})
+
+describe('static asset URLs (GitHub Pages sub-path)', () => {
+  it('resolves the handbook PDF under the deployment prefix and locally', async () => {
+    const { resolveAsset } = await import('../lib/assets')
+    const pdf = 'mhb-master-cds.pdf'
+    // production build: base "./", any HashRouter route
+    for (const doc of ['https://oxyloop.github.io/kitstudyplan/', 'https://oxyloop.github.io/kitstudyplan/#/module/M-BGU-100340', 'https://oxyloop.github.io/kitstudyplan/index.html#/handbook'])
+      expect(resolveAsset(pdf, './', doc)).toBe('https://oxyloop.github.io/kitstudyplan/mhb-master-cds.pdf')
+    expect(resolveAsset('data/modules.json', './', 'https://oxyloop.github.io/kitstudyplan/#/planner')).toBe('https://oxyloop.github.io/kitstudyplan/data/modules.json')
+    // development server: base "/"
+    expect(resolveAsset(pdf, '/', 'http://localhost:5173/#/requirements')).toBe('http://localhost:5173/mhb-master-cds.pdf')
+    // an absolute sub-path base also works
+    expect(resolveAsset('/' + pdf, '/kitstudyplan', 'https://oxyloop.github.io/kitstudyplan/')).toBe('https://oxyloop.github.io/kitstudyplan/mhb-master-cds.pdf')
   })
 })

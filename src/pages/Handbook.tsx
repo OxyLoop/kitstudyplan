@@ -219,14 +219,22 @@ function PageText() {
 function Report() {
   const { report } = useData()
   const s = report.summary
-  const scalar = Object.entries(s).filter(([, v]) => typeof v === 'number')
+  // numbers, plus per-semester counts such as courseListings: { "SS 2026": 166, ... }
+  const fmt = (k: string) => k.replace(/([A-Z])/g, ' $1').toLowerCase()
+  const scalar = Object.entries(s).flatMap(([k, v]): [string, number][] =>
+    typeof v === 'number'
+      ? [[fmt(k), v]]
+      : v && typeof v === 'object' && !Array.isArray(v) && !k.endsWith('Codes')
+        ? Object.entries(v as Record<string, unknown>).filter((e): e is [string, number] => typeof e[1] === 'number').map(([sk, n]) => [`${fmt(k)} (${sk})`, n])
+        : [],
+  )
   return (
     <div className="space-y-4">
       <Card className="p-4">
         <h2 className="mb-2 text-sm font-semibold">Summary</h2>
         <dl className="grid gap-x-6 gap-y-1 text-sm sm:grid-cols-2 lg:grid-cols-3">
           {scalar.map(([k, v]) => (
-            <div key={k} className="flex justify-between gap-2 border-b border-slate-100 py-1"><dt className="text-slate-500">{k.replace(/([A-Z])/g, ' $1').toLowerCase()}</dt><dd className="font-medium">{String(v)}</dd></div>
+            <div key={k} className="flex justify-between gap-2 border-b border-slate-100 py-1"><dt className="text-slate-500">{k}</dt><dd className="font-medium">{String(v)}</dd></div>
           ))}
         </dl>
         <ul className="mt-3 list-disc space-y-0.5 pl-5 text-xs text-slate-500">

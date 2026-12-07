@@ -3,7 +3,9 @@
  * No generative text: every statement maps to a handbook field, and missing facts are
  * reported as "not specified".
  */
-import { LANG_LABEL, TERM_LABEL, eligibilityLabels, isNone, languageClass, winterStatus, WINTER_STATUS_LABEL } from './domain'
+import { availability, availabilityLabel } from './availability'
+import { LANG_LABEL, TERM_LABEL, eligibilityLabels, isNone, languageClass } from './domain'
+import { DEFAULT_SEMESTER, semesterById, type Semester } from './semesters'
 import type { Dataset, Module } from './types'
 
 export interface SummaryLine {
@@ -11,7 +13,7 @@ export interface SummaryLine {
   text: string
 }
 
-export function moduleSummary(m: Module, d: Dataset): { lead: string; lines: SummaryLine[]; firstGoal: string | null } {
+export function moduleSummary(m: Module, d: Dataset, sem: Semester = semesterById(DEFAULT_SEMESTER)): { lead: string; lines: SummaryLine[]; firstGoal: string | null } {
   const ects = m.credits.value !== null ? `${m.credits.value}-ECTS` : 'Module'
   const grading = m.grading ? `${m.grading} ` : ''
   const lang = m.language.raw ? `taught in ${LANG_LABEL[languageClass(m)]}` : 'with language not specified in the handbook'
@@ -22,18 +24,19 @@ export function moduleSummary(m: Module, d: Dataset): { lead: string; lines: Sum
   const comps = m.components.map((c) => d.componentById.get(c.id))
   const assessTypes = [...new Set(comps.map((c) => c?.type).filter(Boolean))] as string[]
   const lines: SummaryLine[] = []
+  const av = availability(m, sem)
   lines.push({
-    label: 'WS 2026/27',
+    label: sem.label,
     text:
-      winterStatus(m) === 'scheduled'
-        ? `${WINTER_STATUS_LABEL.scheduled}: ${m.offering.scheduledCoursesWS2026.map((c) => c.title).filter((v, i, a) => a.indexOf(v) === i).join('; ')}`
-        : WINTER_STATUS_LABEL[winterStatus(m)],
+      av.status === 'confirmed'
+        ? `${availabilityLabel('confirmed', sem)}: ${
+            av.listings.length
+              ? [...new Set(av.listings.map((c) => c.title))].join('; ')
+              : av.confirmingNotes.map((n) => `“${n.text}”`).filter((v, i, a) => a.indexOf(v) === i).join(' ')
+          }`
+        : availabilityLabel(av.status, sem),
   })
-  if (winterStatus(m) === 'scheduled' && m.recurrence.normalized !== 'WT' && m.recurrence.normalized !== 'WT+ST')
-    lines.push({
-      label: 'Note',
-      text: `The module recurrence is "${m.recurrence.raw ?? 'not specified'}" although a WT 26/27 course is listed — verify the actual winter offering.`,
-    })
+  for (const w of av.warnings) lines.push({ label: 'Note', text: w.text })
   lines.push({
     label: 'Structure',
     text: m.components.length

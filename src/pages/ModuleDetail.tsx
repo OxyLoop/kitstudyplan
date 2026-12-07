@@ -1,10 +1,12 @@
-import { ArrowLeft, ChevronDown, Clock, ExternalLink, FileText } from 'lucide-react'
+import { AlertTriangle, ArrowLeft, ChevronDown, Clock, ExternalLink, FileText } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { ModuleActions } from '../components/ModuleActions'
-import { Badge, Card, EmptyState, PageRef, SourceLink, SourceText, Val, WinterBadge, cx } from '../components/ui'
+import { AvailabilityBadge, Badge, Card, EmptyState, PageRef, SourceLink, SourceText, Val, cx } from '../components/ui'
+import { availability, availabilityHelp } from '../lib/availability'
 import { loadPages, useData } from '../lib/data'
-import { LANG_LABEL, eligibilityLabel, fmtEcts, languageClass, pdfPageUrl, winterStatus } from '../lib/domain'
+import { LANG_LABEL, eligibilityLabel, fmtEcts, languageClass, pdfPageUrl } from '../lib/domain'
+import { SEMESTERS, semesterById } from '../lib/semesters'
 import { slotValid } from '../lib/planner'
 import { moduleSummary } from '../lib/summary'
 import { useStore } from '../state/store'
@@ -18,6 +20,7 @@ export default function ModuleDetail() {
   const { id = '' } = useParams()
   const data = useData()
   const navigate = useNavigate()
+  const { semester, plannedIn } = useStore()
   const m = data.moduleById.get(id)
   if (!m)
     return (
@@ -25,7 +28,8 @@ export default function ModuleDetail() {
         <Link to="/" className="text-accent-700 hover:underline">Back to the Module Explorer</Link>
       </EmptyState>
     )
-  const sum = moduleSummary(m, data)
+  const sum = moduleSummary(m, data, semester)
+  const elsewhere = plannedIn(m.id).filter((s) => s !== semester.id)
 
   return (
     <div className="space-y-5">
@@ -46,11 +50,16 @@ export default function ModuleDetail() {
           <div className="text-right text-lg font-semibold text-slate-900">{fmtEcts(m.credits.value)}</div>
         </div>
         <div className="mt-3 flex flex-wrap gap-1.5">
-          <WinterBadge status={winterStatus(m)} />
+          <AvailabilityBadge m={m} semester={semester} />
           <Badge>{m.recurrence.raw ?? 'Recurrence not specified'}</Badge>
           <Badge>{LANG_LABEL[languageClass(m)]}</Badge>
           {m.grading && <Badge>{m.grading}</Badge>}
         </div>
+        {elsewhere.length > 0 && (
+          <p className="mt-2 text-xs text-amber-800">
+            Also in your {elsewhere.map((s) => semesterById(s).label).join(', ')} plan — a module counts only once toward the degree.
+          </p>
+        )}
         <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
           <ModuleActions m={m} />
           <SourceLink page={m.pages.start} end={m.pages.end} />
@@ -64,8 +73,8 @@ export default function ModuleDetail() {
         <h2 className="text-sm font-semibold text-slate-900">At a glance</h2>
         <p className="mt-1 text-sm text-slate-700">{sum.lead}</p>
         <dl className="mt-3 grid gap-x-6 gap-y-1.5 text-sm sm:grid-cols-[max-content_1fr]">
-          {sum.lines.map((l) => (
-            <div key={l.label} className="contents">
+          {sum.lines.map((l, i) => (
+            <div key={`${l.label}-${i}`} className="contents">
               <dt className="text-slate-500">{l.label}</dt>
               <dd className="text-slate-800">{l.text}</dd>
             </div>
@@ -88,6 +97,7 @@ export default function ModuleDetail() {
           <Components m={m} />
         </div>
         <div className="space-y-5">
+          <AvailabilityCard m={m} />
           <Facts m={m} />
           <EligibilityCard m={m} />
         </div>
@@ -98,16 +108,72 @@ export default function ModuleDetail() {
   )
 }
 
+/** Availability per semester with the handbook evidence behind it (active semester first). */
+function AvailabilityCard({ m }: { m: Module }) {
+  const { semester } = useStore()
+  const ordered = [semester, ...SEMESTERS.filter((s) => s.id !== semester.id)]
+  return (
+    <Card className="p-4">
+      <h2 className="text-sm font-semibold text-slate-900">Semester availability</h2>
+      <p className="mt-0.5 text-xs text-slate-500">Recurrence: {m.recurrence.raw ?? 'Not specified in handbook'}</p>
+      <ul className="mt-3 space-y-3">
+        {ordered.map((s) => {
+          const a = availability(m, s)
+          return (
+            <li key={s.id} className={cx('rounded-md border p-2.5', s.id === semester.id ? 'border-accent-200 bg-accent-50/40' : 'border-slate-200')}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-sm font-medium text-slate-800">{s.longLabel}{s.id === semester.id && <span className="ml-1 text-xs font-normal text-accent-700">(selected)</span>}</span>
+                <AvailabilityBadge m={m} semester={s} />
+              </div>
+              <p className="mt-1 text-xs text-slate-500">{availabilityHelp(a.status, s)}</p>
+              {a.listings.length > 0 && (
+                <div className="mt-1.5 text-xs text-slate-700">
+                  <span className="font-medium">Courses listed for {s.label}:</span>
+                  <ul className="mt-0.5 space-y-0.5">
+                    {a.listings.map((c, i) => (
+                      <li key={i}><span className="font-mono">{c.number ?? '—'}</span> {c.title}{c.types.length ? ` (${c.types.join(', ')})` : ''}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {a.confirmingNotes.map((n, i) => (
+                <blockquote key={i} className="mt-1.5 border-l-2 border-accent-200 pl-2 text-xs text-slate-700">
+                  “{n.text}” {n.page && <PageRef page={n.page} />}
+                </blockquote>
+              ))}
+              {a.warnings.map((w, i) => (
+                <div key={i} className="mt-1.5 flex items-start gap-1.5 text-xs text-amber-800">
+                  <AlertTriangle size={12} className="mt-0.5 shrink-0" aria-hidden />
+                  <span>
+                    {w.text}
+                    {w.quote && <span className="block text-amber-700/80">“{w.quote}”</span>}
+                    {w.page && <PageRef page={w.page} />}
+                  </span>
+                </div>
+              ))}
+              {a.previous && (
+                <p className="mt-1.5 text-xs text-slate-500">
+                  Context only: {a.previous.courses.length} course{a.previous.courses.length > 1 ? 's' : ''} listed for {a.previous.label} (previous year) — not a confirmation for {s.label}.
+                </p>
+              )}
+            </li>
+          )
+        })}
+      </ul>
+    </Card>
+  )
+}
+
 /** The student's own entered times for this module (from the planner), if any. */
 function MyTimes({ id }: { id: string }) {
-  const { state } = useStore()
-  const e = state.plan.find((x) => x.moduleId === id)
+  const { active, semester } = useStore()
+  const e = active.plan.find((x) => x.moduleId === id)
   if (!e) return null
   const times = e.times.filter(slotValid)
   return (
     <Card className="p-4">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-900"><Clock size={15} /> Your times (WS 2026/27 plan)</h2>
+        <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-900"><Clock size={15} /> Your times ({semester.label} plan)</h2>
         <Link to="/planner" className="text-xs text-accent-700 hover:underline">Edit in planner</Link>
       </div>
       {times.length === 0 ? (
@@ -292,6 +358,7 @@ function ComponentItem({ row, comp }: { row: Module['components'][number]; comp?
 }
 
 function ComponentDetails({ c }: { c: ModuleComponent }) {
+  const { semester } = useStore()
   const facts: [string, string | null][] = [
     ['Type', c.type],
     ['Credits', c.credits.raw],
@@ -334,7 +401,11 @@ function ComponentDetails({ c }: { c: ModuleComponent }) {
                 {c.courses.map((co, i) => (
                   <tr key={i} className="border-t border-slate-200/70">
                     <td className="py-1 pr-2 whitespace-nowrap">
-                      {co.semester.label === 'WS 2026/27' ? <Badge tone="accent">{co.semester.raw}</Badge> : co.semester.raw}
+                      {co.semester.label === semester.label ? (
+                        <Badge tone="accent">{co.semester.raw}</Badge>
+                      ) : (
+                        <span title={co.semester.label ? `${co.semester.label} — not ${semester.label}` : undefined}>{co.semester.raw}</span>
+                      )}
                     </td>
                     <td className="py-1 pr-2 font-mono text-xs">{co.number ?? '—'}</td>
                     <td className="py-1 pr-2">

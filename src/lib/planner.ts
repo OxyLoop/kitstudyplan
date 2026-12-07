@@ -1,4 +1,5 @@
 import { SUBJECT_ORDER } from './domain'
+import { DEFAULT_SEMESTER, SEMESTERS, SEMESTER_IDS, isSemesterId, parseSemester, semesterById, type SemesterId } from './semesters'
 import type { CampusEvent } from './timetable'
 import type { Module, SpecType, Subject } from './types'
 
@@ -76,49 +77,64 @@ export interface TimetablePrefs {
 
 export const EMPTY_TIMETABLE: TimetablePrefs = { hidden: [], groupChoice: {}, imported: [], acceptedImports: [] }
 
+/** Global preferences (shared by all semesters). */
 export interface Settings {
-  semester: 'WS 2026/27'
   preferredLanguage: 'EN' | 'ANY'
   seeProfile: string | null
   eeFocus: string | null
   specialization: SpecType | null
+}
+
+/** Everything that belongs to one planning semester. */
+export interface SemesterPlan {
+  plan: PlanEntry[]
+  externals: ExternalCourse[]
+  timetable: TimetablePrefs
+  planNotes: string
   targetEcts: number | null
 }
 
 export interface AppState {
-  version: 1
-  plan: PlanEntry[]
-  /** Manually entered courses outside the Module Handbook (optional in older saved data). */
-  externals: ExternalCourse[]
-  /** Timetable display choices and imported schedules (optional in older saved data). */
-  timetable: TimetablePrefs
-  planNotes: string
+  version: 2
+  /** The semester shown and planned in the UI. */
+  activeSemester: SemesterId
+  /** One independent plan per semester (every id in SEMESTERS is present). */
+  semesters: Record<SemesterId, SemesterPlan>
   saved: string[]
   compare: string[]
   settings: Settings
 }
 
 export const DEFAULT_SETTINGS: Settings = {
-  semester: 'WS 2026/27',
   preferredLanguage: 'EN',
   seeProfile: null,
   eeFocus: null,
   specialization: null,
-  targetEcts: null,
 }
 
+export const EMPTY_SEMESTER_PLAN: SemesterPlan = { plan: [], externals: [], timetable: EMPTY_TIMETABLE, planNotes: '', targetEcts: null }
+
+export const emptySemesters = (): Record<SemesterId, SemesterPlan> =>
+  Object.fromEntries(SEMESTER_IDS.map((id) => [id, EMPTY_SEMESTER_PLAN])) as Record<SemesterId, SemesterPlan>
+
 export const EMPTY_STATE: AppState = {
-  version: 1,
-  plan: [],
-  externals: [],
-  timetable: EMPTY_TIMETABLE,
-  planNotes: '',
+  version: 2,
+  activeSemester: DEFAULT_SEMESTER,
+  semesters: emptySemesters(),
   saved: [],
   compare: [],
   settings: DEFAULT_SETTINGS,
 }
 
 export const MAX_COMPARE = 3
+
+export const planOf = (s: AppState, id: SemesterId = s.activeSemester): SemesterPlan => s.semesters[id] ?? EMPTY_SEMESTER_PLAN
+export const activePlan = (s: AppState): SemesterPlan => planOf(s)
+
+/** Immutable update of one semester's plan. */
+export function updateSemester(s: AppState, id: SemesterId, fn: (p: SemesterPlan) => SemesterPlan): AppState {
+  return { ...s, semesters: { ...s.semesters, [id]: fn(planOf(s, id)) } }
+}
 
 // ------------------------------------------------------------------ assignment options
 
@@ -185,14 +201,20 @@ export function defaultCategory(m: Module, s: Settings): Subject | null {
 
 // ------------------------------------------------------------------ plan operations
 
-export function addToPlan(state: AppState, m: Module, now = Date.now()): AppState {
-  if (state.plan.some((e) => e.moduleId === m.id)) return state // duplicate selection prevented
+/** Adds a module to one semester's plan (default: the active semester). Duplicates within a semester are prevented. */
+export function addToPlan(state: AppState, m: Module, semester: SemesterId = state.activeSemester, now = Date.now()): AppState {
+  if (planOf(state, semester).plan.some((e) => e.moduleId === m.id)) return state // duplicate selection prevented
   const entry: PlanEntry = { moduleId: m.id, category: defaultCategory(m, state.settings), note: '', times: [], addedAt: now }
-  return { ...state, plan: [...state.plan, entry] }
+  return updateSemester(state, semester, (p) => ({ ...p, plan: [...p.plan, entry] }))
 }
 
-export function removeFromPlan(state: AppState, id: string): AppState {
-  return { ...state, plan: state.plan.filter((e) => e.moduleId !== id) }
+export function removeFromPlan(state: AppState, id: string, semester: SemesterId = state.activeSemester): AppState {
+  return updateSemester(state, semester, (p) => ({ ...p, plan: p.plan.filter((e) => e.moduleId !== id) }))
+}
+
+export function addExternal(state: AppState, x: ExternalCourse, semester: SemesterId = state.activeSemester): AppState {
+  if (planOf(state, semester).externals.some((y) => y.id === x.id)) return state
+  return updateSemester(state, semester, (p) => ({ ...p, externals: [...p.externals, x] }))
 }
 
 export function toggleList(list: string[], id: string, max?: number): string[] {
@@ -201,10 +223,15 @@ export function toggleList(list: string[], id: string, max?: number): string[] {
   return [...list, id]
 }
 
+/** Semesters (in order) whose plan contains this module. */
+export function semestersWithModule(state: AppState, moduleId: string): SemesterId[] {
+  return SEMESTER_IDS.filter((id) => planOf(state, id).plan.some((e) => e.moduleId === moduleId))
+}
+
 // ------------------------------------------------------------------ ECTS accounting
 
 export interface EctsSummary {
-  /** Planned ECTS of this semester (handbook modules + external courses not rejected). */
+  /** Planned ECTS (handbook modules + external courses not rejected). */
   total: number
   /** Planned ECTS per assigned subject; each item is counted exactly once. */
   bySubject: Record<Subject, number>
@@ -261,6 +288,72 @@ export function ectsSummary(plan: PlanEntry[], byId: Map<string, Module>, extern
   return { total, bySubject, unverifiedBySubject, unassigned, pendingRecognition, externalTotal, completed: 0, unknownCredits }
 }
 
+export const semesterSummary = (state: AppState, id: SemesterId, byId: Map<string, Module>) =>
+  ectsSummary(planOf(state, id).plan, byId, planOf(state, id).externals)
+
+// ------------------------------------------------------------------ combined degree plan
+
+export interface Duplicate {
+  id: string // module ID or external course ID
+  kind: 'module' | 'external'
+  /** All semesters it is planned in (in order); it is counted only in the first one. */
+  semesters: SemesterId[]
+}
+
+export interface CombinedPlan {
+  /** Every planned module once (first semester wins), in semester order. */
+  plan: PlanEntry[]
+  externals: ExternalCourse[]
+  /** Semester each counted item comes from. */
+  origin: Map<string, SemesterId>
+  duplicates: Duplicate[]
+}
+
+/** Gap between semesters in the combined ordering (larger than any Date.now() value). */
+const SEMESTER_ORDER_STEP = 1e14
+
+/**
+ * All semester plans merged for degree accounting. A module (or external course) planned in more than
+ * one semester counts once — in the earliest semester — and is reported as a duplicate.
+ * `addedAt` is rebased so that the combined order is semester order first, then the order of adding
+ * (used by the 80-ECTS rule as a proxy for examination order).
+ */
+export function combinedPlan(state: AppState): CombinedPlan {
+  const plan: PlanEntry[] = []
+  const externals: ExternalCourse[] = []
+  const origin = new Map<string, SemesterId>()
+  const seen = new Map<string, Duplicate>()
+  SEMESTERS.forEach((sem, i) => {
+    const p = planOf(state, sem.id)
+    for (const e of [...p.plan].sort((a, b) => a.addedAt - b.addedAt)) {
+      const d = seen.get(e.moduleId)
+      if (d) {
+        d.semesters.push(sem.id)
+        continue
+      }
+      seen.set(e.moduleId, { id: e.moduleId, kind: 'module', semesters: [sem.id] })
+      origin.set(e.moduleId, sem.id)
+      plan.push({ ...e, addedAt: i * SEMESTER_ORDER_STEP + e.addedAt })
+    }
+    for (const x of [...p.externals].sort((a, b) => a.addedAt - b.addedAt)) {
+      const d = seen.get(x.id)
+      if (d) {
+        d.semesters.push(sem.id)
+        continue
+      }
+      seen.set(x.id, { id: x.id, kind: 'external', semesters: [sem.id] })
+      origin.set(x.id, sem.id)
+      externals.push({ ...x, addedAt: i * SEMESTER_ORDER_STEP + x.addedAt })
+    }
+  })
+  return { plan, externals, origin, duplicates: [...seen.values()].filter((d) => d.semesters.length > 1) }
+}
+
+export function combinedSummary(state: AppState, byId: Map<string, Module>): EctsSummary {
+  const c = combinedPlan(state)
+  return ectsSummary(c.plan, byId, c.externals)
+}
+
 // ------------------------------------------------------------------ schedule
 
 export const toMinutes = (t: string) => {
@@ -279,14 +372,15 @@ export interface Conflict {
   b: { moduleId: string; slot: TimeSlot }
 }
 
-/** Overlaps between manually entered time slots only. Touching slots (10:00–11:30 / 11:30–13:00) do not conflict. */
 /** Anything with manually entered times: a plan entry, or an external course mapped via scheduleItems(). */
 export type Scheduled = Pick<PlanEntry, 'moduleId' | 'times'>
 
+/** Schedule items of ONE semester's plan (conflicts are only ever checked within a semester). */
 export function scheduleItems(plan: PlanEntry[], externals: ExternalCourse[] = []): Scheduled[] {
   return [...plan, ...externals.filter((x) => x.registration !== 'rejected').map((x) => ({ moduleId: x.id, times: x.times }))]
 }
 
+/** Overlaps between manually entered time slots only. Touching slots (10:00–11:30 / 11:30–13:00) do not conflict. */
 export function findConflicts(plan: Scheduled[]): Conflict[] {
   const slots = plan.flatMap((e) => e.times.filter(slotValid).map((slot) => ({ moduleId: e.moduleId, slot })))
   const out: Conflict[] = []
@@ -316,9 +410,12 @@ export function scheduleStatus(plan: Scheduled[]): ScheduleStatus {
   return { kind: 'clear' }
 }
 
-// ------------------------------------------------------------------ persistence / import / export
+// ------------------------------------------------------------------ sanitising (storage + import)
 
-export const STORAGE_KEY = 'cds-study-planner/v1'
+/** Current storage key. */
+export const STORAGE_KEY = 'cds-study-planner/v2'
+/** Single-semester (WS 2026/27) storage of the first release. Never deleted: it stays as the original backup. */
+export const LEGACY_STORAGE_KEY = 'cds-study-planner/v1'
 
 function sanitizeTimes(xs: unknown, owner: string): TimeSlot[] {
   if (!Array.isArray(xs)) return []
@@ -336,9 +433,10 @@ function sanitizeTimes(xs: unknown, owner: string): TimeSlot[] {
 const REG: RegistrationStatus[] = ['planned', 'applied', 'waitlisted', 'accepted', 'rejected']
 const REC: RecognitionStatus[] = ['pending', 'confirmed', 'rejected']
 const str = (v: unknown) => (typeof v === 'string' ? v : '')
+const obj = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {})
 
 export function sanitizeExternal(raw: unknown): ExternalCourse | null {
-  const x = (raw ?? {}) as Partial<ExternalCourse>
+  const x = obj(raw) as Partial<ExternalCourse>
   const title = str(x.title).trim()
   const ects = Number(x.ects)
   if (!title || !Number.isFinite(ects) || ects < 0) return null
@@ -362,7 +460,7 @@ export function sanitizeExternal(raw: unknown): ExternalCourse | null {
 }
 
 function sanitizeTimetable(raw: unknown): TimetablePrefs {
-  const t = (raw ?? {}) as Partial<TimetablePrefs>
+  const t = obj(raw) as Partial<TimetablePrefs>
   const strings = (xs: unknown) => (Array.isArray(xs) ? xs.filter((x): x is string => typeof x === 'string') : [])
   const groupChoice: Record<string, string> = {}
   if (t.groupChoice && typeof t.groupChoice === 'object')
@@ -373,10 +471,11 @@ function sanitizeTimetable(raw: unknown): TimetablePrefs {
   return { hidden: strings(t.hidden), groupChoice, imported, acceptedImports: strings(t.acceptedImports) }
 }
 
-export function sanitizeState(raw: unknown, knownIds?: Set<string>): AppState {
-  const r = (raw ?? {}) as Partial<AppState>
-  const ids = (xs: unknown) =>
-    Array.isArray(xs) ? [...new Set(xs.filter((x): x is string => typeof x === 'string' && (!knownIds || knownIds.has(x))))] : []
+const positive = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : null)
+
+/** One semester's plan from untrusted data (stored state, a semester export or a v1 file). */
+export function sanitizeSemesterPlan(raw: unknown, knownIds?: Set<string>): SemesterPlan {
+  const r = obj(raw)
   const seen = new Set<string>()
   const plan: PlanEntry[] = []
   for (const e of Array.isArray(r.plan) ? r.plan : []) {
@@ -392,35 +491,76 @@ export function sanitizeState(raw: unknown, knownIds?: Set<string>): AppState {
     })
   }
   const externals: ExternalCourse[] = []
-  for (const raw of Array.isArray(r.externals) ? r.externals : []) {
-    const x = sanitizeExternal(raw)
-    if (x && !externals.some((y) => y.id === x.id)) externals.push(x)
+  for (const x of Array.isArray(r.externals) ? r.externals : []) {
+    const c = sanitizeExternal(x)
+    if (c && !externals.some((y) => y.id === c.id)) externals.push(c)
   }
-  const s = (r.settings ?? {}) as Partial<Settings>
   return {
-    version: 1,
     plan,
     externals,
     timetable: sanitizeTimetable(r.timetable),
     planNotes: typeof r.planNotes === 'string' ? r.planNotes : '',
-    saved: ids(r.saved),
-    compare: ids(r.compare).slice(0, MAX_COMPARE),
-    settings: {
-      semester: 'WS 2026/27',
-      preferredLanguage: s.preferredLanguage === 'ANY' ? 'ANY' : 'EN',
-      seeProfile: typeof s.seeProfile === 'string' ? s.seeProfile : null,
-      eeFocus: typeof s.eeFocus === 'string' ? s.eeFocus : null,
-      specialization: s.specialization === 'MATH' || s.specialization === 'CS' || s.specialization === 'SEE' ? s.specialization : null,
-      targetEcts: typeof s.targetEcts === 'number' && s.targetEcts > 0 ? s.targetEcts : null,
-    },
+    targetEcts: positive(r.targetEcts),
   }
 }
 
+function sanitizeSettings(raw: unknown): Settings {
+  const s = obj(raw)
+  return {
+    preferredLanguage: s.preferredLanguage === 'ANY' ? 'ANY' : 'EN',
+    seeProfile: typeof s.seeProfile === 'string' ? s.seeProfile : null,
+    eeFocus: typeof s.eeFocus === 'string' ? s.eeFocus : null,
+    specialization: s.specialization === 'MATH' || s.specialization === 'CS' || s.specialization === 'SEE' ? s.specialization : null,
+  }
+}
+
+/** True for multi-semester (v2) data. Everything else is treated as single-semester v1 data. */
+export function isMultiSemester(raw: unknown): boolean {
+  const r = obj(raw)
+  return r.version === 2 || (!!r.semesters && typeof r.semesters === 'object' && !Array.isArray(r.semesters))
+}
+
+/** The semester a v1 file was made for (its "exportedFor"), if it names a known one. */
+export function legacySemester(raw: unknown): SemesterId | null {
+  return parseSemester(obj(raw).exportedFor)
+}
+
 /**
- * Additive import: adds plan entries and external courses that are not present yet.
- * Existing entries, notes, saved modules, comparison and settings are left untouched.
+ * Sanitises stored or imported state. Multi-semester (v2) data is checked semester by semester;
+ * single-semester (v1) data is migrated: its plan, external courses, times, notes, timetable choices
+ * and target ECTS become the WS 2026/27 plan, every other semester starts empty, and the settings,
+ * saved modules and comparison are kept. Never throws.
  */
-export function mergeState(current: AppState, incoming: AppState): { state: AppState; added: string[] } {
+export function sanitizeState(raw: unknown, knownIds?: Set<string>): AppState {
+  const r = obj(raw)
+  const ids = (xs: unknown) =>
+    Array.isArray(xs) ? [...new Set(xs.filter((x): x is string => typeof x === 'string' && (!knownIds || knownIds.has(x))))] : []
+  const semesters = emptySemesters()
+  let activeSemester: SemesterId = DEFAULT_SEMESTER
+  if (isMultiSemester(r)) {
+    const src = obj(r.semesters)
+    for (const id of SEMESTER_IDS) if (id in src) semesters[id] = sanitizeSemesterPlan(src[id], knownIds)
+    if (isSemesterId(r.activeSemester)) activeSemester = r.activeSemester
+  } else {
+    // v1: the only plan was the WS 2026/27 plan; its target ECTS lived in the settings
+    const target = legacySemester(r) ?? DEFAULT_SEMESTER
+    semesters[target] = sanitizeSemesterPlan({ ...r, targetEcts: obj(r.settings).targetEcts }, knownIds)
+    activeSemester = target
+  }
+  return {
+    version: 2,
+    activeSemester,
+    semesters,
+    saved: ids(r.saved),
+    compare: ids(r.compare).slice(0, MAX_COMPARE),
+    settings: sanitizeSettings(r.settings),
+  }
+}
+
+// ------------------------------------------------------------------ merge
+
+/** Adds entries of `incoming` that are not in `current` yet; existing entries stay untouched. */
+export function mergeSemesterPlan(current: SemesterPlan, incoming: SemesterPlan): { plan: SemesterPlan; added: string[] } {
   const added: string[] = []
   const plan = [...current.plan]
   for (const e of incoming.plan)
@@ -434,18 +574,152 @@ export function mergeState(current: AppState, incoming: AppState): { state: AppS
       externals.push(x)
       added.push(x.title)
     }
-  return { state: { ...current, plan, externals }, added }
+  return { plan: { ...current, plan, externals }, added }
 }
 
-export function addExternal(state: AppState, x: ExternalCourse): AppState {
-  if (state.externals.some((y) => y.id === x.id)) return state
-  return { ...state, externals: [...state.externals, x] }
+/**
+ * Additive import of every semester in `incoming`. Existing entries, notes, saved modules,
+ * comparison and settings are left untouched; semesters without new entries are unchanged.
+ */
+export function mergeState(current: AppState, incoming: AppState): { state: AppState; added: string[]; addedBySemester: Partial<Record<SemesterId, string[]>> } {
+  let state = current
+  const added: string[] = []
+  const addedBySemester: Partial<Record<SemesterId, string[]>> = {}
+  for (const id of SEMESTER_IDS) {
+    const r = mergeSemesterPlan(planOf(state, id), planOf(incoming, id))
+    if (!r.added.length) continue
+    state = updateSemester(state, id, () => r.plan)
+    added.push(...r.added)
+    addedBySemester[id] = r.added
+  }
+  return { state, added, addedBySemester }
 }
 
-export function exportPlan(state: AppState) {
+// ------------------------------------------------------------------ export
+
+const APP = 'CDS Study Planner'
+export const FORMAT_SEMESTER = 'cds-study-planner/semester-plan'
+export const FORMAT_ALL = 'cds-study-planner/all-plans'
+
+export function exportSemesterPlan(state: AppState, id: SemesterId = state.activeSemester): string {
+  const s = semesterById(id)
+  const p = planOf(state, id)
   return JSON.stringify(
-    { app: 'CDS Study Planner', exportedFor: 'WS 2026/27', handbookDate: '2026-10-20', ...state },
+    { app: APP, format: FORMAT_SEMESTER, version: 2, semester: s.id, exportedFor: s.label, handbookDate: '2026-10-20', ...p },
     null,
     2,
   )
+}
+
+export function exportAllPlans(state: AppState): string {
+  return JSON.stringify({ app: APP, format: FORMAT_ALL, handbookDate: '2026-10-20', ...state }, null, 2)
+}
+
+/** Kept for compatibility: exports the whole state (all semesters). */
+export const exportPlan = exportAllPlans
+
+export function exportFilename(kind: 'semester' | 'all', id?: SemesterId): string {
+  return kind === 'all' ? 'cds-plan-all-semesters.json' : `cds-plan-${semesterById(id ?? DEFAULT_SEMESTER).fileSlug}.json`
+}
+
+// ------------------------------------------------------------------ import
+
+export type ImportPlan =
+  | { kind: 'all'; state: AppState; mergeOnly: boolean }
+  | {
+      kind: 'semester'
+      semester: SemesterId
+      /** How the target semester was determined. */
+      semesterSource: 'file' | 'legacy-file' | 'active'
+      plan: SemesterPlan
+      /** A v1 file carries saved modules, comparison and settings; a replacing import restores them as before. */
+      legacy: { saved: string[]; compare: string[]; settings: Settings } | null
+      mergeOnly: boolean
+    }
+
+export class ImportError extends Error {}
+
+/**
+ * Validates an imported file before anything is changed. Recognises
+ *   - all-plans exports (v2)          → kind "all"
+ *   - semester-plan exports (v2)      → kind "semester", semester from the file
+ *   - v1 exports / partial v1 files   → kind "semester", semester from "exportedFor" or the active semester
+ * Throws ImportError for anything else.
+ */
+export function parseImport(raw: unknown, knownIds: Set<string>, active: SemesterId): ImportPlan {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new ImportError('The file does not contain a plan object.')
+  const r = raw as Record<string, unknown>
+  const mergeOnly = r.mode === 'merge'
+  if (r.format === FORMAT_ALL || (r.format === undefined && isMultiSemester(r))) {
+    if (!r.semesters || typeof r.semesters !== 'object') throw new ImportError('The file has no "semesters" section.')
+    const unknown = Object.keys(r.semesters as object).filter((k) => !isSemesterId(k))
+    if (unknown.length && unknown.length === Object.keys(r.semesters as object).length)
+      throw new ImportError(`Unknown semester(s): ${unknown.join(', ')}.`)
+    return { kind: 'all', state: sanitizeState(r, knownIds), mergeOnly }
+  }
+  if (r.format === FORMAT_SEMESTER) {
+    const sem = parseSemester(r.semester) ?? parseSemester(r.exportedFor)
+    if (!sem) throw new ImportError(`Unknown semester "${String(r.semester ?? r.exportedFor ?? '')}".`)
+    if (!Array.isArray(r.plan) && !Array.isArray(r.externals)) throw new ImportError('No "plan" or "externals" found.')
+    return { kind: 'semester', semester: sem, semesterSource: 'file', plan: sanitizeSemesterPlan(r, knownIds), legacy: null, mergeOnly }
+  }
+  if (r.format !== undefined) throw new ImportError(`Unsupported file format "${String(r.format)}".`)
+  // v1 (first release) export, or a partial file such as an external-course file
+  if (!Array.isArray(r.plan) && !Array.isArray(r.externals)) throw new ImportError('No "plan" or "externals" found.')
+  if (r.exportedFor !== undefined && !legacySemester(r)) throw new ImportError(`Unknown semester "${String(r.exportedFor)}".`)
+  const fromFile = legacySemester(r)
+  const s = sanitizeState(r, knownIds)
+  const sem = fromFile ?? active
+  const plan = sanitizeSemesterPlan({ ...r, targetEcts: obj(r.settings).targetEcts }, knownIds)
+  const isFullState = 'settings' in r || 'saved' in r
+  return {
+    kind: 'semester',
+    semester: sem,
+    semesterSource: fromFile ? 'legacy-file' : 'active',
+    plan,
+    legacy: isFullState ? { saved: s.saved, compare: s.compare, settings: s.settings } : null,
+    mergeOnly,
+  }
+}
+
+export interface ImportResult {
+  state: AppState
+  /** Human-readable summary of what changed. */
+  message: string
+  added: string[]
+}
+
+/**
+ * Applies a validated import.
+ *   merge   – adds missing entries only, in the semester(s) the file is for; nothing is overwritten
+ *   replace – semester file: replaces only that semester's plan (a v1 file also restores its saved
+ *             modules, comparison and settings, as the first release did); all-plans file: replaces
+ *             every semester, saved modules, comparison and settings
+ */
+export function applyImport(current: AppState, imp: ImportPlan, mode: 'replace' | 'merge'): ImportResult {
+  if (imp.kind === 'all') {
+    if (mode === 'merge') {
+      const r = mergeState(current, imp.state)
+      const parts = Object.entries(r.addedBySemester).map(([id, xs]) => `${semesterById(id as SemesterId).label}: ${xs!.join(', ')}`)
+      return { state: r.state, added: r.added, message: parts.length ? `Added ${parts.join(' · ')}. Existing entries unchanged.` : 'Nothing new to add — everything in the file is already in your plans.' }
+    }
+    const counts = SEMESTER_IDS.map((id) => `${semesterById(id).label}: ${planOf(imp.state, id).plan.length} module(s), ${planOf(imp.state, id).externals.length} external`)
+    return { state: { ...imp.state, activeSemester: current.activeSemester }, added: [], message: `Replaced all plans (${counts.join(' · ')}).` }
+  }
+  const label = semesterById(imp.semester).label
+  if (mode === 'merge') {
+    const r = mergeSemesterPlan(planOf(current, imp.semester), imp.plan)
+    return {
+      state: r.added.length ? updateSemester(current, imp.semester, () => r.plan) : current,
+      added: r.added,
+      message: r.added.length ? `Added to ${label}: ${r.added.join(', ')}. Existing entries unchanged.` : `Nothing new to add — everything in the file is already in your ${label} plan.`,
+    }
+  }
+  let state = updateSemester(current, imp.semester, () => imp.plan)
+  if (imp.legacy) state = { ...state, saved: imp.legacy.saved, compare: imp.legacy.compare, settings: imp.legacy.settings }
+  return {
+    state,
+    added: [],
+    message: `Replaced the ${label} plan: ${imp.plan.plan.length} module(s), ${imp.plan.externals.length} external course(s).${imp.legacy ? ' Saved modules and settings restored from the file.' : ''} Other semesters unchanged.`,
+  }
 }

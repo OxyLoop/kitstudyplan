@@ -20,11 +20,11 @@ export function ModuleActions({ m, compact = false }: { m: Module; compact?: boo
         size={size}
         variant={planned ? 'secondary' : 'primary'}
         onClick={() => (planned ? store.removePlan(m.id) : store.addPlan(m))}
-        title={planned ? 'Remove from WS 2026/27 plan' : 'Add to WS 2026/27 plan'}
+        title={planned ? `Remove from ${store.semester.longLabel} plan` : `Add to ${store.semester.longLabel} plan`}
         aria-pressed={planned}
       >
         {planned ? <CalendarCheck size={14} /> : <CalendarPlus size={14} />}
-        {planned ? 'In semester' : 'Add to semester'}
+        {planned ? `In ${store.semester.label}` : `Add to ${store.semester.label}`}
       </Button>
       <Button
         size={size}

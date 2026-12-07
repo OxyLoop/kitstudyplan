@@ -1,9 +1,21 @@
-import { languageClass, offerPattern, subjectsOf, winterStatus, isMandatorySomewhere, isResearchProject, type LangClass, type OfferPattern } from './domain'
+import { availability, EXPECTED } from './availability'
+import { languageClass, offerPattern, subjectsOf, isMandatorySomewhere, isResearchProject, type LangClass, type OfferPattern } from './domain'
+import { DEFAULT_SEMESTER, semesterById, type Semester } from './semesters'
 import type { Module, SpecType, Subject } from './types'
+
+/**
+ * Availability in the active semester:
+ *  expected  – confirmed, regular or both-semester offering (default)
+ *  possible  – expected, plus irregular/uncertain and unspecified offerings
+ *  confirmed – explicit semester-specific evidence only
+ *  any       – every module, regardless of semester
+ */
+export type SemesterFilter = 'expected' | 'possible' | 'confirmed' | 'any'
+export const SEMESTER_FILTERS: SemesterFilter[] = ['expected', 'possible', 'confirmed', 'any']
 
 export interface Filters {
   q: string
-  semester: 'ws' | 'scheduled' | 'any'
+  semester: SemesterFilter
   patterns: OfferPattern[]
   language: 'english-taught' | LangClass | 'any'
   programOnly: boolean
@@ -25,11 +37,11 @@ export const PATTERN_LABEL: Record<OfferPattern, string> = {
   OTHER: 'Irregular / unknown',
 }
 
-/** Default view: WS 2026/27, English-taught, modules usable in the CDS program. */
+/** Default view: expected in the active semester, English-taught, modules usable in the CDS program. */
 export function defaultFilters(preferredLanguage: 'EN' | 'ANY' = 'EN'): Filters {
   return {
     q: '',
-    semester: 'ws',
+    semester: 'expected',
     patterns: [...ALL_PATTERNS],
     language: preferredLanguage === 'EN' ? 'english-taught' : 'any',
     programOnly: true,
@@ -56,15 +68,21 @@ export function searchText(m: Module): string {
   )
 }
 
-export function matches(m: Module, f: Filters, ctx: { saved: string[]; index: Map<string, string> }): boolean {
+export function matchesSemester(m: Module, f: SemesterFilter, s: Semester): boolean {
+  if (f === 'any') return true
+  const a = availability(m, s).status
+  if (f === 'confirmed') return a === 'confirmed'
+  if (f === 'expected') return EXPECTED.includes(a)
+  return a !== 'other-term' // possible
+}
+
+export function matches(m: Module, f: Filters, ctx: { saved: string[]; index: Map<string, string>; semester?: Semester }): boolean {
   if (f.q.trim()) {
     const hay = ctx.index.get(m.id) ?? searchText(m)
     const terms = normalize(f.q).split(/\s+/).filter(Boolean)
     if (!terms.every((t) => hay.includes(t))) return false
   }
-  const ws = winterStatus(m)
-  if (f.semester === 'ws' && ws !== 'scheduled' && ws !== 'recurring') return false
-  if (f.semester === 'scheduled' && ws !== 'scheduled') return false
+  if (!matchesSemester(m, f.semester, ctx.semester ?? semesterById(DEFAULT_SEMESTER))) return false
   if (f.patterns.length < ALL_PATTERNS.length && !f.patterns.includes(offerPattern(m))) return false
 
   const lc = languageClass(m)
@@ -112,4 +130,26 @@ export function activeFilterCount(f: Filters, def: Filters): number {
     if (JSON.stringify(f[k]) !== JSON.stringify(def[k])) n++
   }
   return n
+}
+
+/**
+ * Filters restored from sessionStorage, validated key by key against the defaults (stored data may come
+ * from an older version: e.g. the former semester values "ws" / "scheduled").
+ */
+export function sanitizeFilters(raw: unknown, def: Filters): Filters {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return def
+  const r = raw as Record<string, unknown>
+  const out: Filters = { ...def }
+  const legacy: Record<string, SemesterFilter> = { ws: 'expected', scheduled: 'confirmed' }
+  const sem = typeof r.semester === 'string' ? (legacy[r.semester] ?? r.semester) : undefined
+  if (SEMESTER_FILTERS.includes(sem as SemesterFilter)) out.semester = sem as SemesterFilter
+  for (const k of Object.keys(def) as (keyof Filters)[]) {
+    if (k === 'semester' || !(k in r)) continue
+    const v = r[k]
+    const d = def[k]
+    if (Array.isArray(d)) {
+      if (Array.isArray(v) && v.every((x) => typeof x === 'string')) (out as unknown as Record<string, unknown>)[k] = v
+    } else if (typeof v === typeof d) (out as unknown as Record<string, unknown>)[k] = v
+  }
+  return out
 }

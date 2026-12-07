@@ -129,7 +129,7 @@ export function AddExternalForm({ onDone }: { onDone: () => void }) {
   const submit = (e: FormEvent) => {
     e.preventDefault()
     const id = `ext-${f.courseNumber.trim() || Date.now()}`
-    if (store.state.externals.some((x) => x.id === id)) return setErr('A course with this course number is already in your plan.')
+    if (store.active.externals.some((x) => x.id === id)) return setErr(`A course with this course number is already in your ${store.semester.label} plan.`)
     const label = [f.room.trim(), f.startDate && `from ${f.startDate}`].filter(Boolean).join(', ')
     const x = sanitizeExternal({
       id, title: f.title, courseNumber: f.courseNumber.trim(), ects: Number(f.ects), category: f.category || null,

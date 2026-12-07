@@ -1,1 +1,4 @@
-pymupdf>=1.26
+# The committed data was produced with PyMuPDF 2.0 (see handbook.json → extractor.pymupdf).
+# PyMuPDF 1.26.x parses some table columns differently, so use 2.x (needs Python 3.10+).
+# extraction/offerings.py and scripts/sync-campus.py need only the standard library.
+pymupdf>=2.0,<3

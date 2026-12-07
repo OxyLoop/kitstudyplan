@@ -1,21 +1,22 @@
 import { ChevronRight, Clock } from 'lucide-react'
 import { Link } from 'react-router-dom'
-import { LANG_LABEL, eligibilityLabels, fmtEcts, languageClass, winterStatus } from '../lib/domain'
+import { LANG_LABEL, eligibilityLabels, fmtEcts, languageClass } from '../lib/domain'
 import { slotValid } from '../lib/planner'
 import type { Module } from '../lib/types'
 import { useStore } from '../state/store'
 import { ModuleActions } from './ModuleActions'
-import { Badge, Card, WinterBadge } from './ui'
+import { semesterById } from '../lib/semesters'
+import { AvailabilityBadge, Badge, Card } from './ui'
 
 export function ModuleCard({ m }: { m: Module }) {
   const store = useStore()
   const labels = eligibilityLabels(m)
   const status = [
-    store.inPlan(m.id) && 'In WS 26/27 plan',
+    ...store.plannedIn(m.id).map((id) => `In ${semesterById(id).shortLabel} plan`),
     store.inCompare(m.id) && 'In comparison',
     store.isSaved(m.id) && 'Saved',
   ].filter(Boolean) as string[]
-  const myTimes = store.state.plan.find((e) => e.moduleId === m.id)?.times.filter(slotValid) ?? []
+  const myTimes = store.active.plan.find((e) => e.moduleId === m.id)?.times.filter(slotValid) ?? []
 
   return (
     <Card className="p-4 transition-shadow hover:shadow-sm">
@@ -38,7 +39,7 @@ export function ModuleCard({ m }: { m: Module }) {
       </div>
 
       <div className="mt-2.5 flex flex-wrap gap-1.5">
-        <WinterBadge status={winterStatus(m)} />
+        <AvailabilityBadge m={m} semester={store.semester} />
         <Badge title={`Recurrence: ${m.recurrence.raw ?? 'Not specified in handbook'}`}>{m.recurrence.raw ?? 'Recurrence not specified'}</Badge>
         <Badge title={`Language: ${m.language.raw ?? 'Not specified in handbook'}`}>{LANG_LABEL[languageClass(m)]}</Badge>
         {m.activityTypes.slice(0, 3).map((t) => (
@@ -56,7 +57,7 @@ export function ModuleCard({ m }: { m: Module }) {
       {myTimes.length > 0 && (
         <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-slate-600">
           <Clock size={12} className="text-slate-400" aria-hidden />
-          <span className="text-slate-500">Your times:</span>
+          <span className="text-slate-500">Your {store.semester.shortLabel} times:</span>
           {myTimes.map((t) => (
             <span key={t.id} className="rounded bg-accent-50 px-1.5 py-0.5 font-medium text-accent-700">{t.day} {t.start}–{t.end}</span>
           ))}

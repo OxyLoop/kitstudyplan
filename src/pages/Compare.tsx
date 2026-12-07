@@ -1,11 +1,13 @@
 import { CalendarCheck, CalendarPlus, Columns3, Search, X } from 'lucide-react'
 import { useMemo, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
-import { Button, EmptyState, Missing, PageHeader, SourceText, WinterBadge, cx } from '../components/ui'
+import { AvailabilityBadge, Button, EmptyState, Missing, PageHeader, SourceText, cx } from '../components/ui'
+import { availability, availabilityLabel } from '../lib/availability'
 import { useData } from '../lib/data'
-import { WINTER_STATUS_LABEL, eligibilityLabels, fmtEcts, pdfPageUrl, winterStatus } from '../lib/domain'
+import { eligibilityLabels, fmtEcts, pdfPageUrl } from '../lib/domain'
 import { normalize, searchText } from '../lib/filters'
 import { MAX_COMPARE } from '../lib/planner'
+import { SEMESTERS, type Semester } from '../lib/semesters'
 import type { Module } from '../lib/types'
 import { useStore } from '../state/store'
 
@@ -19,21 +21,23 @@ interface Row {
 
 const sec = (key: string) => (m: Module) => m.sections[key]?.text ?? null
 
-const ROWS: Row[] = [
+/** The active semester's availability comes first; the other semester follows for context. */
+const rows = (active: Semester): Row[] => [
   { label: 'Module ID', value: (m) => m.id, noDiff: true },
   { label: 'Credits', value: (m) => fmtEcts(m.credits.value) },
   { label: 'Academic field eligibility', value: (m) => eligibilityLabels(m).join('\n') || null },
   { label: 'Language', value: (m) => m.language.raw },
   {
-    label: 'Semester availability',
-    value: (m) => `${m.recurrence.raw ?? ''} | ${WINTER_STATUS_LABEL[winterStatus(m)]}`,
-    render: (m) => (
-      <div className="space-y-1">
-        <div>{m.recurrence.raw ?? <Missing />}</div>
-        <WinterBadge status={winterStatus(m)} />
-      </div>
-    ),
+    label: `Availability in ${active.label}`,
+    value: (m) => availabilityLabel(availability(m, active).status, active),
+    render: (m) => <AvailabilityBadge m={m} semester={active} />,
   },
+  { label: 'Recurrence (handbook)', value: (m) => m.recurrence.raw, render: (m) => m.recurrence.raw ?? <Missing /> },
+  ...SEMESTERS.filter((s) => s.id !== active.id).map<Row>((s) => ({
+    label: `Availability in ${s.label}`,
+    value: (m) => availabilityLabel(availability(m, s).status, s),
+    render: (m) => <AvailabilityBadge m={m} semester={s} />,
+  })),
   { label: 'Duration', value: (m) => m.duration },
   { label: 'Grading', value: (m) => m.grading },
   { label: 'Workload', value: sec('workload'), long: true },
@@ -104,7 +108,7 @@ export default function Compare() {
                     <div className="mt-2 flex flex-wrap items-center gap-2">
                       <Button size="sm" variant={store.inPlan(m.id) ? 'secondary' : 'primary'} onClick={() => (store.inPlan(m.id) ? store.removePlan(m.id) : store.addPlan(m))}>
                         {store.inPlan(m.id) ? <CalendarCheck size={13} /> : <CalendarPlus size={13} />}
-                        {store.inPlan(m.id) ? 'In semester' : 'Add to semester'}
+                        {store.inPlan(m.id) ? `In ${store.semester.label}` : `Add to ${store.semester.label}`}
                       </Button>
                       <a href={pdfPageUrl(m.pages.start)} target="_blank" rel="noreferrer" className="text-xs text-slate-500 hover:underline">p. {m.pages.start}</a>
                     </div>
@@ -113,7 +117,7 @@ export default function Compare() {
               </tr>
             </thead>
             <tbody>
-              {ROWS.map((r) => {
+              {rows(store.semester).map((r) => {
                 const vals = mods.map((m) => r.value(m))
                 const differs = !r.noDiff && mods.length > 1 && new Set(vals.map(norm)).size > 1
                 if (onlyDiff && !differs && !r.noDiff) return null
