@@ -1,8 +1,10 @@
-import { readFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { AVAILABILITY_ORDER, availability, availabilityCounts, availabilityLabel } from '../lib/availability'
-import { buildDataset } from '../lib/data'
+import { buildDataset, dataUrl } from '../lib/data'
+import { DATA_FILES, DataIncompatibleError, datasetProblems, loadValidated, type DataFile } from '../lib/dataCheck'
 import { defaultFilters, matches, sanitizeFilters, searchText } from '../lib/filters'
 import {
   EMPTY_STATE,
@@ -522,5 +524,64 @@ describe('import and export', () => {
     expect(s.version).toBe(2)
     expect(planOf(s, 'WS2026').plan).toHaveLength(2)
     expect('targetEcts' in s.settings).toBe(false)
+  })
+})
+
+describe('stale data from a previous release', () => {
+  const current = Object.fromEntries(DATA_FILES.map((f) => [f, load(f)])) as Record<DataFile, unknown>
+  // shape of public/data/modules.json before Phase 1, as a browser cache could still serve it
+  const oldModules = (current['modules.json'] as Record<string, unknown>[]).map((m) => ({
+    ...m,
+    offering: { recurrence: (m.recurrence as { normalized: string }).normalized, structureTerms: [], scheduledWS2026: true, scheduledCoursesWS2026: [] },
+  }))
+  const stale = { ...current, 'modules.json': oldModules }
+
+  it('accepts the current dataset', () => {
+    expect(datasetProblems(current)).toEqual([])
+  })
+
+  it('detects old-format module data instead of silently reclassifying availability', () => {
+    const p = datasetProblems(stale)
+    expect(p).toHaveLength(1)
+    expect(p[0]).toMatch(/offering\.courseListings missing in 375 module/)
+  })
+
+  it('detects missing and malformed files', () => {
+    expect(datasetProblems({ ...current, 'regulations.json': undefined })[0]).toMatch(/missing: regulations\.json/)
+    expect(datasetProblems({ ...current, 'modules.json': { not: 'a list' } })[0]).toMatch(/modules\.json/)
+    expect(datasetProblems({ ...current, 'program-structure.json': [] })[0]).toMatch(/program-structure/)
+  })
+
+  it('re-fetches bypassing the cache when the first response is stale (returning visitor)', async () => {
+    const calls: string[] = []
+    const r = await loadValidated(async (f, mode) => {
+      calls.push(`${mode}:${f}`)
+      return mode === 'default' ? stale[f] : current[f]
+    })
+    expect(r.reloaded).toBe(true)
+    expect(r.files['modules.json']).toBe(current['modules.json'])
+    expect(calls.filter((c) => c.startsWith('reload:'))).toHaveLength(DATA_FILES.length)
+  })
+
+  it('uses the first response directly when it is compatible (fresh visitor)', async () => {
+    const modes = new Set<string>()
+    const r = await loadValidated(async (f, mode) => (modes.add(mode), current[f]))
+    expect(r.reloaded).toBe(false)
+    expect([...modes]).toEqual(['default'])
+  })
+
+  it('reports a recoverable error when the data stays incompatible', async () => {
+    await expect(loadValidated(async (f) => stale[f])).rejects.toBeInstanceOf(DataIncompatibleError)
+  })
+
+  it('versions data URLs with a content hash generated from public/data at build time', () => {
+    const dir = join(__dirname, '../../public/data')
+    const h = createHash('sha256')
+    for (const f of readdirSync(dir).filter((f) => f.endsWith('.json')).sort()) h.update(f).update(readFileSync(join(dir, f)))
+    expect(import.meta.env.VITE_DATA_VERSION).toBe(h.digest('hex').slice(0, 12))
+  })
+
+  it('requests every academic data file with the versioned URL', () => {
+    for (const f of [...DATA_FILES, 'handbook-pages.json']) expect(dataUrl(f)).toBe(`/data/${f}?v=${import.meta.env.VITE_DATA_VERSION}`)
   })
 })

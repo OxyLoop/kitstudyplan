@@ -1,7 +1,7 @@
 import { useEffect } from 'react'
 import { HashRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { Layout } from './components/Layout'
-import { DataProvider } from './lib/data'
+import { AppErrorBoundary, DataProvider } from './lib/data'
 import Compare from './pages/Compare'
 import Explorer from './pages/Explorer'
 import Handbook from './pages/Handbook'
@@ -22,24 +22,26 @@ function ScrollToTop() {
 
 export default function App() {
   return (
-    <DataProvider>
-      <StoreProvider>
-        <HashRouter>
-          <ScrollToTop />
-          <Routes>
-            <Route element={<Layout />}>
-              <Route index element={<Explorer />} />
-              <Route path="module/:id" element={<ModuleDetail />} />
-              <Route path="compare" element={<Compare />} />
-              <Route path="planner" element={<Planner />} />
-              <Route path="requirements" element={<Requirements />} />
-              <Route path="handbook" element={<Handbook />} />
-              <Route path="settings" element={<SettingsPage />} />
-              <Route path="*" element={<NotFound />} />
-            </Route>
-          </Routes>
-        </HashRouter>
-      </StoreProvider>
-    </DataProvider>
+    <AppErrorBoundary>
+      <DataProvider>
+        <StoreProvider>
+          <HashRouter>
+            <ScrollToTop />
+            <Routes>
+              <Route element={<Layout />}>
+                <Route index element={<Explorer />} />
+                <Route path="module/:id" element={<ModuleDetail />} />
+                <Route path="compare" element={<Compare />} />
+                <Route path="planner" element={<Planner />} />
+                <Route path="requirements" element={<Requirements />} />
+                <Route path="handbook" element={<Handbook />} />
+                <Route path="settings" element={<SettingsPage />} />
+                <Route path="*" element={<NotFound />} />
+              </Route>
+            </Routes>
+          </HashRouter>
+        </StoreProvider>
+      </DataProvider>
+    </AppErrorBoundary>
   )
 }
